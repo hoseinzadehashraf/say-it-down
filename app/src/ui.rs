@@ -287,7 +287,10 @@ impl App {
 
     fn receive(&self, news: News) {
         if let News::Level(level) = news {
-            self.button.set_level(if self.controller.borrow().is_listening() { level } else { 0.0 });
+            if !self.controller.borrow().is_recording() {
+                self.control(|c| c.sound_came());
+            }
+            self.button.set_level(if self.controller.borrow().is_recording() { level } else { 0.0 });
             return;
         }
         self.control(|c| match news {
@@ -337,9 +340,9 @@ impl App {
         let controller = self.controller.borrow();
         show(&self.button, &controller.view());
         if let Some(tray) = &self.tray {
-            let listening = controller.is_listening();
-            tray.set_recording(listening);
-            tray.set_hint(format!("Say It Down: {}{}", if listening { "recording " } else { "" }, controller.language_name()).into());
+            let recording = controller.is_recording();
+            tray.set_recording(recording);
+            tray.set_hint(format!("Say It Down: {}{}", if recording { "recording " } else { "" }, controller.language_name()).into());
         }
     }
 

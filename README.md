@@ -16,7 +16,7 @@ say is never sent anywhere.
 
 1. [Install](#install) and start it. The round button appears near the lower right corner of the screen.
 2. Click where you want to write, in any app.
-3. Hold **Ctrl+Alt+Space** (on a Mac **Control+Shift+Space**), talk, and let go.
+3. Hold **Ctrl+Alt+Space** (on a Mac **Control+Shift+Space**), talk when the button says "Recording…", and let go.
 
 The first time you use a language, its speech model is downloaded (about 35 MB). The button says so and shows the
 progress.
@@ -36,7 +36,7 @@ What the button shows, on a light and a dark system:
 
 ![All states of the button](docs/states.png)
 
-From the top: at rest; under the mouse; recording; the words it hears, live; the same in Persian; recording without
+From the top: at rest; under the mouse; waiting for the microphone; recording; the words it hears, live; the same in Persian; recording without
 holding, where a click stops it; downloading a language; a failed download; a problem with the microphone; a keyboard
 language that has no speech model. A red dot on the icon by the clock also means that it is recording.
 
@@ -108,7 +108,7 @@ Turn "Start with…" off in the settings, choose **Quit Say It Down**, and delet
 ## Privacy
 
 - Speech is recognised on your computer. No sound and no text is sent anywhere or saved to disk.
-- The microphone is on only while the button says "Recording…".
+- The microphone is on only while the button says "One moment…" or "Recording…".
 - The only connection is to [huggingface.co](https://huggingface.co/TelegramMessenger/TinyASR), to download speech models
   and look for newer ones. Every download is checked before it is used.
 - There is no account and nothing is measured or reported.
@@ -123,6 +123,7 @@ Turn "Start with…" off in the settings, choose **Quit Say It Down**, and delet
 | "Allow Say It Down to type" | On a Mac, turn it on under Accessibility. On Linux, approve the question of your desktop. Your text waits until you do. |
 | "Couldn't download…" | Check your internet connection and choose **Retry**. |
 | "… isn't supported" | There is no speech model for your keyboard's language. Switch to another keyboard language. |
+| "One moment…" | The microphone is starting. Speak when it says "Recording…". Over Remote Desktop this takes about a second, and it can also take a while with Bluetooth. |
 | The wrong language is written | The button shows the language it uses. Switch the keyboard's language in the app you are typing in. |
 | On a Mac, no text after an update | Remove Say It Down from the Accessibility list, and add it again. |
 
@@ -174,7 +175,7 @@ cargo test -p say-it-down
 | `cargo test -p say-it-down -- --ignored reaches_the_real_host` | Checks the connection to the host of the models |
 | `xvfb-run -a cargo test -p say-it-down --test x11 -- --ignored --test-threads 1 --skip the_app` | Types and uses the shortcut on a private X11 display |
 | `cargo test -p say-it-down --test mac -- --ignored` | Tries the whole app on a Mac. It takes over the mouse and the keyboard. |
-| `cargo run -p say-it-down --example microphone -- raw` | Shows what the system reports about the microphone, for two seconds. Without `raw`, it tries the app's own code. |
+| `cargo run -p say-it-down --example microphone -- raw` | Shows what the system reports about the microphone, for two seconds. `times` measures how fast it starts, and nothing tries the app's own code. |
 | `cargo run -p say-it-down --example preview -- preview.png` | Draws every state of the button and the settings, as in the pictures above |
 | `say-it-down --test-recording <file.wav> <process id>` | Uses a recording (16 kHz mono float) in place of the microphone, types only into that process, and has settings of its own |
 

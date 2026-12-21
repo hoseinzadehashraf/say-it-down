@@ -44,7 +44,7 @@ pub struct View {
     pub right_to_left: bool,
     /// Whether the pill is open; it also opens under the mouse.
     pub open: bool,
-    /// The microphone is on.
+    /// Sound comes from the microphone: the user can speak.
     pub listening: bool,
     pub problem: bool,
     /// From 0 to 1 while downloading.
@@ -147,6 +147,8 @@ pub struct Controller<D: Devices> {
     last_update_check: Option<Duration>,
 
     listening: bool,
+    /// Sound comes from the microphone. Over a remote desktop or Bluetooth it can take a second after the start.
+    sound_comes: bool,
     finishing: bool,
     hearing: String,
     /// The microphone was told to stop and has not yet; whether to start it again then.
@@ -175,6 +177,7 @@ impl<D: Devices> Controller<D> {
             downloads: HashMap::new(),
             last_update_check: None,
             listening: false,
+            sound_comes: false,
             finishing: false,
             hearing: String::new(),
             microphone_stopping: false,
@@ -289,8 +292,14 @@ impl<D: Devices> Controller<D> {
 
     // Listening ----------------------------------------------------------------------------------------------------
 
-    pub fn is_listening(&self) -> bool {
-        self.listening
+    /// Whether the user can speak now.
+    pub fn is_recording(&self) -> bool {
+        self.listening && self.sound_comes
+    }
+
+    /// The first sound came from the microphone.
+    pub fn sound_came(&mut self) {
+        self.sound_comes = self.listening;
     }
 
     /// The user began to hold the shortcut or the round button to talk.
@@ -311,12 +320,16 @@ impl<D: Devices> Controller<D> {
             self.try_listen(); // retries a download, or says what is wrong
         }
         let tapped = self.listening && self.held_since.is_some_and(|since| self.now - since < TAP);
+        let too_early = self.listening && self.held_since.is_some() && !self.sound_comes;
         self.held_since = None;
         self.start_again = false;
         self.stop_listening();
         if tapped && !dragged {
             let what = if self.holding_keys { self.shortcut.keys } else { "the button" };
             let view = View::new(Icon::Mic, &self.label(), "Keep holding while you talk", format!("Let go of {what} to stop"));
+            self.tell(view, 4, None);
+        } else if too_early && !dragged {
+            let view = View::new(Icon::Mic, &self.label(), "The microphone was still starting", "Speak when you see “Recording…”");
             self.tell(view, 4, None);
         }
         self.holding_keys = false;
@@ -352,6 +365,7 @@ impl<D: Devices> Controller<D> {
         self.hearing.clear();
         self.unwritten.clear();
         self.listening = true;
+        self.sound_comes = false;
         self.devices.start_speech(voice);
         if let Err(problem) = self.devices.start_microphone() {
             self.microphone_stopped(Some(problem));
@@ -517,7 +531,7 @@ impl<D: Devices> Controller<D> {
             };
             if self.listening || self.finishing || action.is_some() {
                 let mut view = View::new(recording, &label, title, detail);
-                (view.open, view.listening, view.purpose) = (true, self.listening, "Stop dictation");
+                (view.open, view.listening, view.purpose) = (true, self.is_recording(), "Stop dictation");
                 view.action = if action.is_some() { "Settings" } else { "" };
                 return (view, action);
             }
@@ -526,6 +540,7 @@ impl<D: Devices> Controller<D> {
         if self.listening || (self.finishing && self.notice.is_none()) {
             let name = self.language_name();
             let (title, detail) = match (self.listening, held) {
+                (true, _) if !self.sound_comes => ("One moment…", "The microphone is starting".into()),
                 (true, true) => ("Recording…", format!("Speak {name}, let go to stop")),
                 (true, false) => ("Recording…", format!("Speak {name}")),
                 (false, _) => ("Finishing…", String::new()),
@@ -533,7 +548,7 @@ impl<D: Devices> Controller<D> {
             let mut view = View::new(recording, &label, title, detail);
             view.speech = format!("{}{}", self.unwritten, self.hearing);
             view.open = self.listening || !view.speech.is_empty();
-            view.listening = self.listening;
+            view.listening = self.is_recording();
             view.right_to_left = self.voice.as_ref().is_some_and(|v| v.right_to_left);
             view.purpose = "Stop dictation";
             return (view, None);
@@ -678,6 +693,7 @@ mod tests {
             let mut c = ready(true);
             assert_eq!(c.view().detail, "Hold Ctrl+Alt+Space to talk");
             c.hold(with_keys);
+            c.sound_came();
             let view = c.view();
             assert!(view.listening && view.open);
             assert_eq!((view.title.as_str(), view.detail.as_str(), view.icon), ("Recording…", "Speak English, let go to stop", Icon::Mic));
@@ -710,6 +726,43 @@ mod tests {
     }
 
     #[test]
+    fn says_recording_only_once_sound_comes() {
+        for push_to_talk in [true, false] {
+            let mut c = ready(push_to_talk);
+            for _ in 0..2 {
+                if push_to_talk {
+                    c.hold(true)
+                } else {
+                    c.toggle()
+                }
+                let view = c.view();
+                assert_eq!((view.title.as_str(), view.open, view.listening), ("One moment…", true, false));
+                c.sound_came();
+                let view = c.view();
+                assert_eq!((view.title.as_str(), view.open, view.listening), ("Recording…", true, true));
+                if push_to_talk {
+                    c.let_go(true)
+                } else {
+                    c.toggle()
+                }
+                c.sound_came(); // the last samples
+                assert!(!c.is_recording());
+                c.microphone_stopped(None);
+                c.heard(Heard::Stopped);
+            }
+        }
+    }
+
+    #[test]
+    fn letting_go_before_sound_comes_is_explained() {
+        let mut c = ready(true);
+        c.hold(true);
+        c.tick(at(1700), None);
+        c.let_go(false);
+        assert_eq!(c.view().title, "The microphone was still starting");
+    }
+
+    #[test]
     fn a_tap_explains_holding_but_a_drag_does_not() {
         let mut c = ready(true);
         c.hold(true);
@@ -736,10 +789,11 @@ mod tests {
         c.tick(at(3000), None);
         c.let_go(false);
         c.hold(true);
-        assert!(!c.is_listening());
+        assert!(!c.listening);
         c.microphone_stopped(None);
-        assert!(c.is_listening());
+        assert!(c.listening);
         c.heard(Heard::Stopped); // of the first time
+        c.sound_came();
         assert!(c.view().listening);
         assert_eq!(log(&mut c), ["start en", "mic on", "mic off", "stop", "start en", "mic on"]);
     }
@@ -749,9 +803,10 @@ mod tests {
         let mut c = ready(false);
         assert_eq!(c.view().detail, "Click or press Ctrl+Alt+Space");
         c.toggle();
+        c.sound_came();
         assert_eq!((c.view().detail.as_str(), c.view().icon), ("Speak English", Icon::Stop));
         c.toggle();
-        assert!(!c.is_listening());
+        assert!(!c.listening);
         assert_eq!(log(&mut c), ["start en", "mic on", "mic off"]);
     }
 
@@ -760,7 +815,7 @@ mod tests {
         let mut c = ready(false);
         c.toggle();
         c.set_push_to_talk(true);
-        assert!(!c.is_listening());
+        assert!(!c.listening);
         c.microphone_stopped(None);
         c.heard(Heard::Stopped);
         assert_eq!(c.view().detail, "Hold Ctrl+Alt+Space to talk");
@@ -778,7 +833,7 @@ mod tests {
         assert_eq!(c.view().detail, "Downloading, 14 of 38 MB");
         assert_eq!(c.view().progress, Some(14.0 / 38.0));
         c.hold(true);
-        assert!(!c.is_listening());
+        assert!(!c.listening);
         c.let_go(false);
 
         c.devices.installed.push("fa.tzf".into());
@@ -818,12 +873,12 @@ mod tests {
         c.devices.installed.push("fa.tzf".into());
         c.toggle();
         c.tick(at(2000), Some(persian()));
-        assert!(c.is_listening());
+        assert!(c.listening);
         assert_eq!(log(&mut c), ["start en", "mic on", "switch fa"]);
         assert!(c.view().right_to_left);
 
         c.tick(at(3000), Some(Language::new("cy-GB", "Welsh")));
-        assert!(!c.is_listening());
+        assert!(!c.listening);
         c.microphone_stopped(None);
         c.heard(Heard::Stopped);
         assert_eq!(c.view().title, "Welsh isn't supported");
@@ -835,7 +890,7 @@ mod tests {
         let mut c = ready(false);
         c.toggle();
         c.tick(at(2000), Some(Language::new("en-GB", "English")));
-        assert!(c.is_listening());
+        assert!(c.listening);
         assert_eq!(log(&mut c), ["start en", "mic on"]);
     }
 
@@ -871,6 +926,7 @@ mod tests {
     fn says_why_text_is_not_typed() {
         let mut c = ready(false);
         c.toggle();
+        c.sound_came();
         c.devices.blocked = Some(Blocked::Administrator);
         assert_eq!(c.view().title, "Can't type into this app");
         assert!(c.view().listening);

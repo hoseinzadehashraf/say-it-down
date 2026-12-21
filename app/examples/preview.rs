@@ -27,6 +27,7 @@ fn views() -> Vec<View> {
     vec![
         View { open: false, ..view(Icon::Mic, "EN", "", "") },
         view(Icon::Mic, "EN", "English", "Hold Ctrl+Alt+Space to talk"),
+        view(Icon::Mic, "EN", "One moment…", "The microphone is starting"),
         recording.clone(),
         View { speech: "The meeting starts at nine tomorrow morning. Please bring the report".into(), ..recording.clone() },
         View { speech: "سلام، این یک آزمایش است".into(), right_to_left: true, label: "FA".into(), ..recording },
