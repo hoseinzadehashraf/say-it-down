@@ -1,0 +1,290 @@
+import { Theme } from "theme.slint";
+
+export enum Symbol { mic, mic-off, stop, download, alert, check }
+
+// 24 x 24 outlines with a round 2 px stroke
+component SymbolIcon inherits Rectangle {
+    in property <Symbol> symbol;
+    in property <color> colour;
+    width: 18px;
+    height: 18px;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.colour;
+        stroke-width: 1.65px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        fill: root.symbol == Symbol.stop ? root.colour : transparent;
+        commands: root.symbol == Symbol.mic ? "M12,2 A3,3 0 0 1 15,5 V11 A3,3 0 0 1 9,11 V5 A3,3 0 0 1 12,2 Z M5,10.5 V11 A7,7 0 0 0 19,11 V10.5 M12,18 V22"
+            : root.symbol == Symbol.mic-off ? "M9,9 V11 A3,3 0 0 0 14.2,13.1 M15,9.3 V5 A3,3 0 0 0 9.3,3.7 M5,10.5 V11 A7,7 0 0 0 16.8,16.1 M19,10.5 V11 A7,7 0 0 1 18.7,13 M12,18 V22 M3,2.5 L21,20.5"
+            : root.symbol == Symbol.stop ? "M8,6.5 H16 A1.5,1.5 0 0 1 17.5,8 V16 A1.5,1.5 0 0 1 16,17.5 H8 A1.5,1.5 0 0 1 6.5,16 V8 A1.5,1.5 0 0 1 8,6.5 Z"
+            : root.symbol == Symbol.download ? "M12,4 V15 M7,10.5 L12,15.5 L17,10.5 M5,20 H19"
+            : root.symbol == Symbol.alert ? "M12,4 V13.5 M12,18.2 V19.4"
+            : "M5,12.5 L10,17.5 L19.5,7";
+    }
+}
+
+// The round button is always at the centre of the window, so the pill can open to either side without moving it.
+// The empty part of the window lets clicks through: see `hit-left` and `hit-width`.
+export component FloatingButton inherits Window {
+    in property <Symbol> symbol: Symbol.mic;
+    in property <string> label: "EN";
+    in property <string> heading;
+    in property <string> detail;
+    in property <string> speech;            // live words; shown in place of heading and detail
+    in property <bool> right-to-left;
+    in property <bool> wants-open;
+    in property <bool> listening;
+    in property <bool> problem;
+    in property <float> progress: -1;       // 0 to 1, or -1 when nothing is downloading
+    in property <string> action;
+    in property <string> purpose;           // what a click does, for screen readers
+    in property <float> level;              // loudness of the voice, 0 to 1
+    in property <bool> on-left;             // which side of the screen it is on: the pill opens away from it
+    in property <bool> dragged;
+    in property <bool> placed;              // it is where it belongs, and may be seen
+
+    callback pressed(bool /* on the round button */);
+    callback moved();
+    callback released();
+    callback cancelled();
+    callback action-clicked();
+    callback menu-requested();
+    callback hit-area-changed();
+    callback activated();                   // by a screen reader
+
+    property <length> round: 56px;
+    property <length> speech-width: 360px;
+    property <length> speech-room: speech-width - round - 28px;
+    property <bool> hovered;
+    property <float> shown-level: level;
+    animate shown-level { duration: 90ms; }
+    out property <bool> open: (wants-open || hovered) && !dragged && (heading != "" || speech != "");
+    property <length> message-width: ceil((max(heading-text.preferred-width, detail == "" ? 0px : detail-text.preferred-width) + 2px) / 16px) * 16px;
+    property <length> open-width: speech != "" || listening ? speech-width
+        : min(round + 28px + message-width + (action == "" ? 0px : action-button.width + 8px), 380px);
+    property <length> target-width: open ? open-width : round;
+    // The part that takes clicks, a little larger for the shadow
+    out property <length> hit-width: max(target-width, pill.width) + 20px;
+    out property <length> hit-top: pill.y - 10px;
+    out property <length> hit-bottom: pill.y + round + 12px;
+    changed hit-width => { root.hit-area-changed(); }
+    changed hit-left => { root.hit-area-changed(); }
+    out property <length> hit-left: on-left ? (root.width - round) / 2 - 10px : (root.width + round) / 2 + 10px - hit-width;
+
+    title: "Say It Down";
+    icon: @image-url("icon-256.png");
+    width: 820px;
+    height: 96px;
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    default-font-size: 14px;
+
+    hover-delay := Timer {
+        interval: 180ms;
+        running: area-hover != root.hovered;
+        triggered => { root.hovered = root.area-hover; }
+    }
+    property <bool> area-hover: touch.has-hover || action-touch.has-hover || disc-touch.has-hover;
+
+    pill := Rectangle {
+        x: root.on-left ? (root.width - root.round) / 2 : (root.width + root.round) / 2 - self.width;
+        y: (root.height - root.round) / 2;
+        width: root.target-width;
+        height: root.round;
+        opacity: root.placed ? 1 : 0;
+        animate opacity { duration: Theme.enter; }
+        animate width { duration: root.open ? Theme.enter : Theme.exit; easing: cubic-bezier(0.33, 1, 0.68, 1); }
+
+        Rectangle {
+            background: Theme.surface;
+            border-radius: 28px;
+            drop-shadow-blur: 12px;
+            drop-shadow-offset-y: 2px;
+            drop-shadow-color: #0000003D;
+        }
+        Rectangle {
+            background: Theme.surface;
+            border-radius: 28px;
+            border-width: 1px;
+            border-color: Theme.edge;
+        }
+
+        touch := TouchArea {
+            pointer-event(e) => {
+                if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) { root.menu-requested(); }
+                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { root.pressed(false); }
+                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) { root.released(); }
+                if (e.kind == PointerEventKind.cancel) { root.cancelled(); }
+            }
+            moved => { root.moved(); }
+        }
+
+        words := Rectangle {
+            x: root.on-left ? root.round + 8px : 20px;
+            width: max(0px, pill.width - root.round - 28px);
+            clip: true;
+            opacity: root.open ? 1 : 0;
+            animate opacity { duration: root.open ? Theme.enter : Theme.exit; easing: cubic-bezier(0.33, 1, 0.68, 1); }
+
+            if root.speech == "": Rectangle {
+                heading-shown := Text {
+                    y: root.detail == "" ? (parent.height - self.height) / 2 : parent.height / 2 - self.height + 1px;
+                    x: 0;
+                    width: parent.width - (root.action == "" ? 0px : action-button.width);
+                    text: root.heading;
+                    color: Theme.text;
+                    font-size: 14px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                if root.detail != "": Text {
+                    y: parent.height / 2 + 1px;
+                    x: 0;
+                    width: heading-shown.width;
+                    text: root.detail;
+                    color: Theme.text-quiet;
+                    font-size: 12px;
+                    overflow: elide;
+                }
+            }
+
+            // The newest words stay visible: the end of the line is its right side, or its left in Persian or Arabic
+            if root.speech != "": line := Rectangle {
+                property <length> spare: root.speech-room - speech-text.preferred-width;
+                speech-text := Text {
+                    x: root.right-to-left ? max(line.spare, 0px) : min(line.spare, 0px);
+                    width: self.preferred-width;
+                    text: root.speech;
+                    color: Theme.text;
+                    font-size: 15px;
+                    wrap: no-wrap;
+                    animate x { duration: Theme.exit; easing: cubic-bezier(0.33, 1, 0.68, 1); }
+                }
+                // Words leaving the pill fade out
+                if line.spare < 0: Rectangle {
+                    width: 32px;
+                    height: 24px; // not over the edge of the pill
+                    y: (parent.height - self.height) / 2;
+                    x: root.right-to-left ? parent.width - self.width : 0px;
+                    background: root.right-to-left ? @linear-gradient(90deg, Theme.surface.transparentize(1) 0%, Theme.surface 100%)
+                        : @linear-gradient(90deg, Theme.surface 0%, Theme.surface.transparentize(1) 100%);
+                }
+            }
+        }
+
+        action-button := Rectangle {
+            visible: root.action != "" && root.open;
+            width: action-text.preferred-width + 24px;
+            height: 32px;
+            x: root.on-left ? pill.width - self.width - 12px : pill.width - root.round - self.width - 4px;
+            border-radius: 16px;
+            background: action-touch.has-hover ? Theme.disc-hover : Theme.disc;
+            opacity: action-touch.pressed ? 0.7 : 1;
+            accessible-role: button;
+            accessible-label: root.action;
+            accessible-action-default => { root.action-clicked(); }
+            action-text := Text {
+                text: root.action;
+                color: Theme.accent;
+                font-size: 13px;
+                font-weight: 600;
+            }
+            action-touch := TouchArea {
+                enabled: root.action != "" && root.open;
+                height: 44px;
+                clicked => { root.action-clicked(); }
+            }
+        }
+
+        disc := Rectangle {
+            x: root.on-left ? 0px : pill.width - root.round;
+            width: root.round;
+            height: root.round;
+
+            // The ring follows the voice
+            ring := Rectangle {
+                width: 44px * (Theme.animated ? 1 + 0.27 * root.shown-level : 1.12);
+                height: self.width;
+                border-radius: self.width / 2;
+                background: Theme.accent;
+                opacity: root.listening ? 0.4 : 0;
+                animate opacity { duration: Theme.enter; }
+            }
+            if root.progress >= 0: progress-ring := Rectangle {
+                property <float> shown: clamp(root.progress, 0, 0.9999);
+                animate shown { duration: Theme.enter; easing: cubic-bezier(0.33, 1, 0.68, 1); }
+                Rectangle {
+                    width: 52px;
+                    height: 52px;
+                    border-radius: 26px;
+                    border-width: 3px;
+                    border-color: Theme.track;
+                }
+                Path {
+                    width: 52px;
+                    height: 52px;
+                    viewbox-width: 52;
+                    viewbox-height: 52;
+                    stroke: Theme.accent;
+                    stroke-width: 3px;
+                    MoveTo { x: 26; y: 1.5; }
+                    ArcTo {
+                        x: 26 + 24.5 * sin(progress-ring.shown * 360deg);
+                        y: 26 - 24.5 * cos(progress-ring.shown * 360deg);
+                        radius-x: 24.5;
+                        radius-y: 24.5;
+                        sweep: true;
+                        large-arc: progress-ring.shown > 0.5;
+                    }
+                }
+            }
+            main := Rectangle {
+                property <float> size: disc-touch.pressed ? 0.92 : 1;
+                animate size { duration: Theme.exit; easing: cubic-bezier(0.33, 1, 0.68, 1); }
+                width: 44px * self.size;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: root.listening ? (disc-touch.has-hover ? Theme.live-hover : Theme.live)
+                    : root.problem ? Theme.problem-disc
+                    : disc-touch.has-hover ? Theme.disc-hover : Theme.disc;
+                animate background { duration: 120ms; }
+                accessible-role: button;
+                accessible-label: root.purpose;
+                accessible-description: root.heading + ". " + root.detail;
+                accessible-action-default => { root.activated(); }
+
+                property <color> ink: root.listening ? Theme.on-live : root.problem ? Theme.problem : Theme.on-disc;
+                SymbolIcon {
+                    y: (parent.height - 31px) / 2;
+                    symbol: root.symbol;
+                    colour: parent.ink;
+                }
+                Text {
+                    y: (parent.height - 31px) / 2 + 18px;
+                    text: root.label;
+                    color: parent.ink;
+                    font-size: 10px;
+                    font-weight: 700;
+                }
+            }
+            disc-touch := TouchArea {
+                pointer-event(e) => {
+                    if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) { root.menu-requested(); }
+                    if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { root.pressed(true); }
+                    if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) { root.released(); }
+                    if (e.kind == PointerEventKind.cancel) { root.cancelled(); }
+                }
+                moved => { root.moved(); }
+            }
+        }
+    }
+
+    // Only to measure the words
+    heading-text := Text { visible: false; text: root.heading; font-size: 14px; font-weight: 600; }
+    detail-text := Text { visible: false; text: root.detail; font-size: 12px; }
+}

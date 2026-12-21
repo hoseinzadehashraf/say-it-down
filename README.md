@@ -1,0 +1,196 @@
+# Say It Down
+
+Type by talking, in any app. Say It Down is a small round button that stays on top of your screen. Hold a shortcut, speak
+and let go: your words are typed where your cursor is, as if you had used the keyboard.
+
+It runs on **Windows, Mac and Linux**, knows **73 languages**, and recognises speech **on your own computer**. What you
+say is never sent anywhere.
+
+![Dictating into TextEdit on a Mac](docs/mac.png)
+
+**Contents:** [Quick start](#quick-start) · [Using it](#using-it) · [Settings](#settings) · [Languages](#languages) ·
+[Install](#install) · [Privacy](#privacy) · [If something doesn't work](#if-something-doesnt-work) ·
+[How it works](#how-it-works) · [Development](#development) · [Licence](#licence)
+
+## Quick start
+
+1. [Install](#install) and start it. The round button appears near the lower right corner of the screen.
+2. Click where you want to write, in any app.
+3. Hold **Ctrl+Alt+Space** (on a Mac **Control+Shift+Space**), talk, and let go.
+
+The first time you use a language, its speech model is downloaded (about 35 MB). The button says so and shows the
+progress.
+
+## Using it
+
+| To do this | Do that |
+|---|---|
+| Dictate with the keyboard | Hold the shortcut while you talk. The text is typed when you let go: the held keys would turn it into shortcuts. |
+| Dictate with the mouse | Hold the left mouse button on the round button. Each sentence is typed as you finish it. |
+| Dictate without holding | Turn **Push to talk** off in the settings. The shortcut or a click then starts, and the next one stops. |
+| Change the language | Switch your keyboard's language as you always do, such as with Win+Space. The button shows the new one. |
+| Move the button | Drag it. It settles at the nearer side of the screen and remembers its place. With push to talk, move the mouse as soon as you press; after that you are talking. |
+| Open the settings | Right-click the button, or click the icon by the clock (in the menu bar on a Mac). |
+
+What the button shows, on a light and a dark system:
+
+![All states of the button](docs/states.png)
+
+From the top: at rest; under the mouse; recording; the words it hears, live; the same in Persian; recording without
+holding, where a click stops it; downloading a language; a failed download; a problem with the microphone; a keyboard
+language that has no speech model. A red dot on the icon by the clock also means that it is recording.
+
+## Settings
+
+![The settings](docs/settings.png)
+
+- **Push to talk**: on, it records only while you hold the shortcut or the button. Off, you start and stop it. On at first.
+- **Start with Windows** (or your Mac, or your computer): opens Say It Down when you sign in. On at first.
+- **Check for model updates**: looks for better speech models now. It also does so at each start and once a day.
+
+## Languages
+
+Say It Down writes in the language of your keyboard:
+
+Afrikaans, Albanian, Amharic, Arabic, Armenian, Assamese, Azerbaijani, Bangla, Bashkir, Belarusian, Bosnian, Bulgarian,
+Burmese, Cantonese, Chinese (simplified and traditional), Croatian, Czech, Danish, Dutch, English, Estonian, Finnish,
+French, Georgian, German, Greek, Gujarati, Hebrew, Hindi, Hungarian, Icelandic, Indonesian, Italian, Japanese, Kannada,
+Kazakh, Khmer, Korean, Kurdish (Sorani), Kyrgyz, Lao, Latvian, Lithuanian, Macedonian, Malay, Malayalam, Marathi,
+Mongolian, Norwegian, Odia, Persian, Polish, Portuguese, Punjabi, Romanian, Russian, Serbian, Sinhala, Slovak, Slovenian,
+Spanish, Swedish, Tajik, Tamil, Tatar, Telugu, Thai, Turkish, Turkmen, Ukrainian, Urdu, Uzbek and Vietnamese.
+
+Some languages share a model, such as English, Russian and Ukrainian: after the first, the others need no download.
+
+## Install
+
+Download the file for your system from the [releases](../../releases). Say It Down is a beta, and its files are not signed:
+Windows and the Mac warn you the first time.
+
+### Windows
+
+Put `say-it-down.exe` in a folder where it can stay, such as `%LOCALAPPDATA%\Programs\Say It Down`, and start it. If
+Windows says that it protected your PC, choose **More info → Run anyway**. There is no installer, and it needs no
+administrator rights.
+
+### Mac
+
+For macOS 11 or newer, on Intel and Apple processors.
+
+1. Open the `.dmg` and drag **Say It Down** to Applications.
+2. Start it. The Mac refuses the first time: open **System Settings → Privacy &
+   Security** and choose **Open Anyway**.
+3. Allow the **microphone** when asked, and **Accessibility**, which the Mac wants before an app may type. The Mac can ask
+   for these again after an update.
+
+### Linux
+
+Install the `.deb` (Ubuntu, Debian) or the `.rpm` (Fedora), then start Say It Down from your applications.
+
+| Your desktop | Shortcut | Typing |
+|---|---|---|
+| X11, any desktop | Works | Works |
+| Wayland with GNOME 48 or newer, or KDE Plasma 6 | You approve it once | You approve it once |
+| Wayland with an older GNOME, such as Ubuntu 24.04 | Not offered by the desktop: use the button, or choose "Ubuntu on Xorg" when you sign in | You approve it once |
+
+Typing on Wayland has not been tried on a real desktop yet. GNOME shows the icon by the clock only with the AppIndicator
+extension, which Ubuntu has.
+
+### Remove it
+
+Turn "Start with…" off in the settings, choose **Quit Say It Down**, and delete the app. Its models and settings are in:
+
+| System | Folder |
+|---|---|
+| Windows | `%LOCALAPPDATA%\Say It Down` |
+| Mac | `~/Library/Application Support/Say It Down` |
+| Linux | `~/.local/share/say-it-down` |
+
+## Privacy
+
+- Speech is recognised on your computer. No sound and no text is sent anywhere or saved to disk.
+- The microphone is on only while the button says "Recording…".
+- The only connection is to [huggingface.co](https://huggingface.co/TelegramMessenger/TinyASR), to download speech models
+  and look for newer ones. Every download is checked before it is used.
+- There is no account and nothing is measured or reported.
+
+## If something doesn't work
+
+| What you see | What to do |
+|---|---|
+| "Can't use Ctrl+Alt+Space" | Another app has this shortcut, or your Linux desktop doesn't offer shortcuts to apps. Close the other app and start Say It Down again, or use the button. |
+| "Can't use the microphone" | Connect one, and allow it for desktop apps. The **Settings** button on the message opens the right page. |
+| "Can't type into this app" | On Windows, the app runs as administrator. Click another app: your text waits. Or run Say It Down as administrator too. |
+| "Allow Say It Down to type" | On a Mac, turn it on under Accessibility. On Linux, approve the question of your desktop. Your text waits until you do. |
+| "Couldn't download…" | Check your internet connection and choose **Retry**. |
+| "… isn't supported" | There is no speech model for your keyboard's language. Switch to another keyboard language. |
+| The wrong language is written | The button shows the language it uses. Switch the keyboard's language in the app you are typing in. |
+| On a Mac, no text after an update | Remove Say It Down from the Accessibility list, and add it again. |
+
+## How it works
+
+```
+shortcut or button ─→ controller ─→ microphone ─→ speech recognition ─→ typist ─→ the app you are in
+keyboard language ──↗      ↕                              ↑
+                    floating button                 speech models
+```
+
+- The **controller** decides everything: what the button shows, and when to record, download and type.
+- The **microphone** sound is converted to 16 kHz and passed to [tinyasr](https://github.com/dkaraush/tinyasr), which
+  finds where speech begins and ends, and turns it into text while you are still talking.
+- The **typist** sends one character at a time, no faster than the app takes them, and waits while keys such as Ctrl are
+  held. On Windows and X11 it presses the real keys of your keyboard's layout where it can. Line breaks and tabs are typed
+  as spaces, so that it never presses Enter for you.
+- A new **speech model** replaces the old one only after its checksum matches and it could be loaded.
+
+## Development
+
+You need [Rust](https://rustup.rs), and on Linux also `libasound2-dev libfontconfig-dev pkg-config`.
+
+```
+cargo run -p say-it-down
+cargo test -p say-it-down
+```
+
+### Where things are
+
+| Folder | What it has |
+|---|---|
+| `app/src/controller.rs` | The behaviour. It knows no windows or devices, so its tests cover it on all systems. |
+| `app/src/ui.rs` | Connects the windows, the mouse and the devices to the controller |
+| `app/src/platform/` | One file for each system: keyboard language, typing, shortcut, window, starting with the computer |
+| `app/src/speech.rs`, `audio.rs` | Recognition and the microphone |
+| `app/src/models.rs`, `voices.rs` | Downloading and updating models, and which model a keyboard language uses |
+| `app/src/typist.rs`, `settings.rs` | Typing in order, and what is remembered between runs |
+| `app/ui/` | The interface, in [Slint](https://slint.dev) |
+| `app/tests/` | Tests with real key events, for X11 and Mac |
+| `engine/tinyasr/` | A copy of tinyasr. Its commit is in `COMMIT`. |
+| `vendor/softbuffer/` | softbuffer 0.4.8 with one line changed, for see-through windows on a Mac |
+| `packaging/` | The Mac app, and the Linux menu entry |
+
+### More tests and tools
+
+| Command | What it does |
+|---|---|
+| `cargo test -p say-it-down -- --ignored reaches_the_real_host` | Checks the connection to the host of the models |
+| `xvfb-run -a cargo test -p say-it-down --test x11 -- --ignored --test-threads 1 --skip the_app` | Types and uses the shortcut on a private X11 display |
+| `cargo test -p say-it-down --test mac -- --ignored` | Tries the whole app on a Mac. It takes over the mouse and the keyboard. |
+| `cargo run -p say-it-down --example preview -- preview.png` | Draws every state of the button and the settings, as in the pictures above |
+| `say-it-down --test-recording <file.wav> <process id>` | Uses a recording (16 kHz mono float) in place of the microphone, types only into that process, and has settings of its own |
+
+### Packages
+
+GitHub builds and tests every push to `main` that changes more than texts and pictures, on all three systems: see
+`.github/workflows/build.yml`. Mac minutes cost more of a GitHub plan than the others. To make the packages yourself:
+
+- **Windows**: `cargo build --release -p say-it-down`
+- **Mac**: `packaging/mac.sh`, which needs a Mac
+- **Linux**: `cargo build --release -p say-it-down`, then `cargo deb -p say-it-down --no-build --no-strip` and
+  `cargo generate-rpm -p app`
+
+To make a release, set the version in `app/Cargo.toml` and push a tag with it, such as `v0.1.0`. GitHub then builds the
+files and adds them to a new release.
+
+## Licence
+
+GPL-3.0-or-later. tinyasr and its models have this licence, and Slint is used under GPL-3.0. If you pass the
+app on, changed or not, its source code must be available under the same licence.

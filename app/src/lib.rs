@@ -1,0 +1,11 @@
+//! Say It Down: a floating button that types what you say.
+
+pub mod audio;
+pub mod controller;
+pub mod models;
+pub mod platform;
+pub mod settings;
+pub mod speech;
+pub mod typist;
+pub mod ui;
+pub mod voices;

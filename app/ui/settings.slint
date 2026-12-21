@@ -1,0 +1,143 @@
+import { Theme } from "theme.slint";
+
+component SwitchRow inherits Rectangle {
+    in property <string> name;
+    in property <string> explanation;
+    in-out property <bool> on;
+    callback toggled(bool);
+
+    function flip() {
+        root.on = !root.on;
+        root.toggled(root.on);
+    }
+
+    height: texts.preferred-height + 24px;
+    border-radius: 8px;
+    border-width: 2px;
+    border-color: focus.has-focus && focus.by-keyboard ? Theme.accent : transparent;
+    background: touch.has-hover ? Theme.disc : transparent;
+    accessible-role: switch;
+    accessible-label: root.name;
+    accessible-description: root.explanation;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.flip(); }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.flip(); }
+    }
+    focus := FocusScope {
+        property <bool> by-keyboard: true;
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) { root.flip(); return accept; }
+            return reject;
+        }
+    }
+    texts := VerticalLayout {
+        x: 12px;
+        y: 12px;
+        width: root.width - 100px;
+        height: self.preferred-height;
+        spacing: 2px;
+        Text { text: root.name; color: Theme.text; font-size: 14px; font-weight: 600; }
+        Text { text: root.explanation; color: Theme.text-quiet; font-size: 12px; wrap: word-wrap; }
+    }
+    Rectangle {
+        x: root.width - self.width - 12px;
+        width: 44px;
+        height: 24px;
+        border-radius: 12px;
+        border-width: root.on ? 0px : 1.5px;
+        border-color: Theme.text-quiet;
+        background: root.on ? Theme.accent : transparent;
+        Rectangle {
+            width: touch.pressed ? 17px : 13px;
+            height: 13px;
+            border-radius: self.height / 2;
+            x: root.on ? parent.width - self.width - 5.5px : 5.5px;
+            background: root.on ? Theme.surface : Theme.text-quiet;
+            animate x, width { duration: Theme.exit; easing: cubic-bezier(0.33, 1, 0.68, 1); }
+        }
+    }
+}
+
+component PlainButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    width: label.preferred-width + 26px;
+    height: 36px;
+    border-radius: 18px;
+    border-width: 2px;
+    border-color: focus.has-focus ? Theme.accent : transparent;
+    background: touch.has-hover ? Theme.disc-hover : Theme.disc;
+    opacity: touch.pressed ? 0.7 : 1;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    label := Text { text: root.text; color: Theme.accent; font-size: 13px; font-weight: 600; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+}
+
+export component SettingsWindow inherits Window {
+    in-out property <bool> push-to-talk;
+    in-out property <bool> start-at-login;
+    in property <string> shortcut: "Ctrl+Alt+Space";
+    in property <string> system: "Windows";
+    in property <string> version;
+    callback push-to-talk-changed(bool);
+    callback start-at-login-changed(bool);
+    callback update-clicked();
+    callback quit-clicked();
+    callback closed();
+
+    title: "Say It Down settings";
+    icon: @image-url("icon-256.png");
+    background: Theme.surface;
+    default-font-size: 14px;
+    width: 460px;
+    height: content.preferred-height;
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { root.closed(); return accept; }
+            return reject;
+        }
+        content := VerticalLayout {
+            padding: 12px;
+            padding-bottom: 20px;
+            height: self.preferred-height;
+            SwitchRow {
+                name: "Push to talk";
+                explanation: self.on ? "Records while you hold " + root.shortcut + ", or the left mouse button on the round button."
+                    : "Off: press " + root.shortcut + " or click the round button to start, and again to stop.";
+                on <=> root.push-to-talk;
+                toggled(on) => { root.push-to-talk-changed(on); }
+            }
+            Rectangle { height: 9px; Rectangle { x: 12px; width: parent.width - 24px; height: 1px; background: Theme.edge; } }
+            SwitchRow {
+                name: "Start with " + root.system;
+                explanation: "Opens Say It Down when you sign in.";
+                on <=> root.start-at-login;
+                toggled(on) => { root.start-at-login-changed(on); }
+            }
+            Rectangle { height: 17px; Rectangle { x: 12px; y: 4px; width: parent.width - 24px; height: 1px; background: Theme.edge; } }
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+                PlainButton { text: "Check for model updates"; clicked => { root.update-clicked(); } }
+                PlainButton { text: "Quit Say It Down"; clicked => { root.quit-clicked(); } }
+                Text { horizontal-stretch: 1; text: root.version; color: Theme.text-quiet; font-size: 12px; horizontal-alignment: right; vertical-alignment: center; }
+            }
+        }
+    }
+}

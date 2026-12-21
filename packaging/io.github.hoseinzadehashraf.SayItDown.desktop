@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Say It Down
+Comment=Types what you say
+Exec=say-it-down
+Icon=say-it-down
+Categories=Utility;Accessibility;

@@ -1,0 +1,24 @@
+// Colours for the light and dark look of the system.
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    in property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    in property <bool> animated: true;
+    out property <duration> enter: animated ? 260ms : 0ms;
+    out property <duration> exit: animated ? 170ms : 0ms;
+
+    out property <color> surface: dark ? #1B2127 : #FFFFFF;
+    out property <color> edge: dark ? #FFFFFF26 : #00000014;
+    out property <color> text: dark ? #F1F5F9 : #0F172A;
+    out property <color> text-quiet: dark ? #A9B6C6 : #475569;
+    out property <color> disc: dark ? #2B333C : #EEF2F6;
+    out property <color> disc-hover: dark ? #36404B : #E1E8EF;
+    out property <color> on-disc: dark ? #E8EEF4 : #1E293B;
+    out property <color> live: #0F766E;
+    out property <color> live-hover: dark ? #0D8278 : #115E59;
+    out property <color> on-live: #FFFFFF;
+    out property <color> accent: dark ? #2DD4BF : #0F766E;
+    out property <color> track: dark ? #3D4854 : #D5DEE7;
+    out property <color> problem: dark ? #FCA5A5 : #B91C1C;
+    out property <color> problem-disc: dark ? #43262A : #FEECEC;
+}
