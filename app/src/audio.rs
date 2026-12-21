@@ -58,7 +58,11 @@ fn record(report: &Report, stopped: &std::sync::mpsc::Receiver<()>) -> Result<()
     let format = config.sample_format();
     let (send, receive) = channel::<Result<Vec<f32>, String>>();
     let failed = send.clone();
-    let error = move |e: cpal::Error| drop(failed.send(Err(e.to_string())));
+    let error = move |e: cpal::Error| {
+        if !is_only_a_notice(e.kind()) {
+            let _ = failed.send(Err(e.to_string()));
+        }
+    };
 
     macro_rules! open {
         ($sample:ty) => {
@@ -110,6 +114,13 @@ fn record(report: &Report, stopped: &std::sync::mpsc::Receiver<()>) -> Result<()
             return Ok(());
         }
     }
+}
+
+/// The microphone goes on after these: a short gap in the sound, another microphone in its place, or no priority over
+/// other programs.
+fn is_only_a_notice(kind: cpal::ErrorKind) -> bool {
+    use cpal::ErrorKind::*;
+    matches!(kind, Xrun | DeviceChanged | RealtimeDenied)
 }
 
 fn play(path: &std::path::Path, report: &Report, stopped: &std::sync::mpsc::Receiver<()>) -> Result<(), String> {
@@ -228,6 +239,13 @@ mod tests {
     fn removes_what_is_too_high_for_the_engine() {
         let out = resample(48000, &tone(48000, 11000.0));
         assert!(power(&out[1000..9000]) < 1e-5, "{}", power(&out[1000..9000]));
+    }
+
+    #[test]
+    fn goes_on_after_a_notice_but_not_after_a_failure() {
+        use cpal::ErrorKind::*;
+        assert!([Xrun, DeviceChanged, RealtimeDenied].into_iter().all(is_only_a_notice));
+        assert!(![DeviceNotAvailable, PermissionDenied, StreamInvalidated, BackendError].into_iter().any(is_only_a_notice));
     }
 
     #[test]

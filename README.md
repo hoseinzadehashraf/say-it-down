@@ -174,6 +174,7 @@ cargo test -p say-it-down
 | `cargo test -p say-it-down -- --ignored reaches_the_real_host` | Checks the connection to the host of the models |
 | `xvfb-run -a cargo test -p say-it-down --test x11 -- --ignored --test-threads 1 --skip the_app` | Types and uses the shortcut on a private X11 display |
 | `cargo test -p say-it-down --test mac -- --ignored` | Tries the whole app on a Mac. It takes over the mouse and the keyboard. |
+| `cargo run -p say-it-down --example microphone -- raw` | Shows what the system reports about the microphone, for two seconds. Without `raw`, it tries the app's own code. |
 | `cargo run -p say-it-down --example preview -- preview.png` | Draws every state of the button and the settings, as in the pictures above |
 | `say-it-down --test-recording <file.wav> <process id>` | Uses a recording (16 kHz mono float) in place of the microphone, types only into that process, and has settings of its own |
 
