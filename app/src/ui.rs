@@ -4,6 +4,7 @@ use crate::audio::{Microphone, Sound, Source, loudness};
 use crate::controller::{Blocked, Controller, Devices, Icon, Shortcut, View};
 use crate::meeting::{End, Meeting, Plan, Progress};
 use crate::models::{HuggingFace, ModelStore, Problem, Updated, VOICE_DETECTOR, VOICE_PRINTS, voice_prints};
+use crate::people::People;
 use crate::platform::{self, Area, Press};
 use crate::settings::{Folder, Place, Settings};
 use crate::speech::{Dictation, Heard, load_model};
@@ -32,6 +33,9 @@ macro_rules! forward {
 
 mod meetings;
 
+/// The file with the voices of people.
+const VOICES: &str = "voices.json";
+
 use meetings::Meetings;
 
 const TICK: Duration = Duration::from_millis(150);
@@ -58,6 +62,7 @@ enum News {
     /// The text of one, if it could be read.
     MeetingRead(PathBuf, Option<Vec<Line>>),
     Exported(PathBuf, Result<PathBuf, String>),
+    Deleted(PathBuf, Result<(), String>),
     UpdatesChecked(bool, Result<Updated, Problem>),
     Press(Press),
 }
@@ -97,6 +102,7 @@ struct Machine {
     meeting_folder: PathBuf,
     /// What is not in its text yet.
     meeting_draft: PathBuf,
+    people: People,
 }
 
 impl Devices for Machine {
@@ -159,7 +165,7 @@ impl Devices for Machine {
         let (model, detector) = (self.store.path_of(voice.file), self.store.path_of(VOICE_DETECTOR));
         let voices = self.has_voice_prints().then(|| self.store.path_of(VOICE_PRINTS));
         let (sources, folder, draft) = (self.meeting_sources.clone(), self.meeting_folder.clone(), self.meeting_draft.clone());
-        let plan = Plan { sources, voice, model, detector, voices, folder, onto, draft };
+        let plan = Plan { sources, voice, model, detector, voices, folder, onto, draft, people: self.people.clone() };
         self.meeting = Some(Meeting::start(plan, |progress| tell(News::Meeting(progress))));
     }
     fn stop_meeting(&mut self) {
@@ -201,6 +207,7 @@ struct App {
     settings_window: RefCell<Option<SettingsWindow>>,
     has_meetings: bool,
     meetings: Meetings,
+    people: People,
     folder: Folder,
     settings: RefCell<Settings>,
     startup: platform::Startup,
@@ -272,7 +279,19 @@ pub fn run(test: Option<Test>) -> Result<(), slint::PlatformError> {
     let (meeting_folder, meeting_draft) = (documents.join("Say It Down"), folder.0.join("meeting.json"));
     // If the app was gone in the middle of a meeting
     let recovered = recover(&meeting_draft);
-    let machine = Machine { microphone, dictation, typist, store, meeting: None, meeting_sources: [source, others], meeting_folder, meeting_draft };
+    let people = People::open(folder.0.join(VOICES), settings.remember_voices);
+    people.tidy(&meeting_folder);
+    let machine = Machine {
+        microphone,
+        dictation,
+        typist,
+        store,
+        meeting: None,
+        meeting_sources: [source, others],
+        meeting_folder,
+        meeting_draft,
+        people: people.clone(),
+    };
     let shortcut = Shortcut { keys: platform::SHORTCUT, works: None };
 
     let button = FloatingButton::new()?;
@@ -285,6 +304,7 @@ pub fn run(test: Option<Test>) -> Result<(), slint::PlatformError> {
         settings_window: RefCell::new(None),
         has_meetings,
         meetings: Meetings::default(),
+        people,
         folder,
         settings: RefCell::new(settings),
         startup,
@@ -394,6 +414,7 @@ impl App {
             News::Meetings(all) => return self.meetings_listed(all),
             News::MeetingRead(path, lines) => return self.meeting_read(path, lines),
             News::Exported(path, result) => return self.exported(&path, result),
+            News::Deleted(path, result) => return self.deleted(&path, result),
             News::Meeting(progress) => {
                 self.meeting_goes_on(&progress);
                 return self.control(|c| c.meeting_goes_on(progress));
@@ -401,7 +422,7 @@ impl App {
             _ => {}
         }
         self.control(|c| match news {
-            News::Level(_) | News::ShowMeeting(_) | News::Meetings(_) | News::MeetingRead(..) | News::Exported(..) | News::Meeting(_) => {}
+            News::Level(_) | News::ShowMeeting(_) | News::Meetings(_) | News::MeetingRead(..) | News::Exported(..) | News::Deleted(..) | News::Meeting(_) => {}
             News::VoicePrintsDownloaded(result) => c.voice_prints_downloaded(result),
             News::MicrophoneStopped(problem) => c.microphone_stopped(problem),
             News::Heard(heard) => c.heard(heard),
@@ -625,6 +646,15 @@ impl App {
                 app.startup.set(on, &std::env::current_exe().unwrap_or_default());
                 app.change_settings(|s| s.start_at_login = Some(on));
             });
+            forward!(window, on_remember_voices_changed, |app, on| {
+                app.change_settings(|s| s.remember_voices = on);
+                app.people.remember(app.folder.0.join(VOICES), on);
+                app.show_people();
+            });
+            forward!(window, on_forget_clicked, |app, name| {
+                app.people.forget(&name);
+                app.show_people();
+            });
             forward!(window, on_update_clicked, |app| app.control(|c| c.check_updates()));
             forward!(window, on_quit_clicked, |_app| quit());
             forward!(window, on_closed, |app| app.close_settings());
@@ -633,12 +663,14 @@ impl App {
         let window = self.settings_window.borrow();
         let window = window.as_ref().unwrap();
         window.set_push_to_talk(self.settings.borrow().push_to_talk);
+        window.set_remember_voices(self.settings.borrow().remember_voices);
         window.set_start_at_login(self.startup.is_on());
         window.global::<Theme>().set_animated(platform::is_animated());
         if let Err(e) = window.show() {
             eprintln!("settings: {e}");
         }
         bring_to_front(window);
+        self.show_people();
     }
 
     fn use_meeting_language(&self) {
@@ -649,6 +681,13 @@ impl App {
     fn close_settings(&self) {
         if let Some(window) = &*self.settings_window.borrow() {
             let _ = window.hide();
+        }
+    }
+
+    /// Whose voices are kept, in the settings.
+    fn show_people(&self) {
+        if let Some(window) = &*self.settings_window.borrow() {
+            window.set_people(ModelRc::new(VecModel::from_iter(self.people.names().into_iter().map(slint::SharedString::from))));
         }
     }
 

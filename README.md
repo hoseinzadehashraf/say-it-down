@@ -67,8 +67,9 @@ read it, and to:
 
 - **Change its name**, above the text. At first it is the date and time. You can do this during the meeting too.
 - **Who spoke?** Give the speakers their names, and they go into the text. If one person became two speakers, give both
-  the same name.
+  the same name. The next meetings [recognise them](#people-it-knows).
 - **Open file** in your text editor, or **Export as Markdown** (`.md`) for notes, wikis and the like.
+- **Delete** it. Say It Down asks first, and the text goes to the Recycle Bin. A file that you exported stays.
 
 The meetings are text files in **Documents › Say It Down**, with the same names as in the list:
 
@@ -96,8 +97,26 @@ you have changed it meanwhile.
 - It writes in one language. What is said in another one comes out wrong.
 - It hears everything that the computer plays, such as music and videos, on the output device that is set as default in
   Windows. If your meeting app plays on another device, choose the same one in both.
-- Voices are not kept after a meeting. If you continue one, its speakers get new numbers: give them the same names.
 - You can't dictate while a meeting is being written.
+
+### People it knows
+
+When you give a speaker a name, Say It Down remembers the voice. In the next meetings this person has the name from the
+start, or after a few sentences: until then they are "Speaker 1", and at the end all of the text is put right.
+
+- Only names that you wrote yourself count. If it takes someone for another person, correct it under **Who spoke?**, and it
+  learns that too.
+- If you continue a meeting, it also recognises the speakers in it without a name, so "Speaker 2" stays "Speaker 2".
+- It takes about 5 seconds of speech, in two sentences or more, to recognise someone, and 3 seconds to remember them. Who
+  says less stays a number.
+- In 33 recorded meetings, with 35 people who often met again, it knew 56 of 57 people from another meeting, gave nobody a
+  wrong name, and took none of 68 strangers for someone it knew. The equipment was much the same in all of them, so
+  another headset or a bad connection may make it harder. Check the names if it matters.
+- To forget someone, choose **Forget** next to their name in the settings. To forget all, and keep no voices from then on,
+  turn **Remember voices** off there.
+
+A voice that can recognise someone is personal data, and in many countries the law protects it specially. Tell the people
+in your meetings that you keep it, and forget those who don't want that.
 
 ## Settings
 
@@ -106,6 +125,8 @@ you have changed it meanwhile.
 - **Push to talk**: on, it records only while you hold the shortcut or the button. Off, you start and stop it. On at first.
 - **Start with Windows** (or your Mac, or your computer): opens Say It Down when you sign in. On at first.
 - **Meetings**: [writes meetings](#writing-a-meeting), and has the list of them. Windows only.
+- **Remember voices**: [recognises people](#people-it-knows) whom you named in an earlier meeting. Below it are their names,
+  with **Forget** for each. Off, all voices are deleted. On at first. Windows only.
 - **Check for model updates**: looks for better speech models now. It also does so at each start and once a day.
 
 ## Languages
@@ -171,8 +192,13 @@ Turn "Start with…" off in the settings, choose **Quit Say It Down**, and delet
 - What you dictate is not saved either. A meeting is: its text, and only that, goes into a file in your Documents folder,
   and stays until you delete it. Until the meeting ends, its last words are also in `meeting.json` in the
   [folder of the app](#remove-it). If OneDrive or another app backs up that folder, it copies the file too.
-- To tell the speakers of a meeting apart, their voices are compared on your computer. The sound and what is measured of the
-  voices are only in memory, and are gone when the meeting ends.
+- To tell the speakers of a meeting apart, their voices are compared on your computer. The sound is only in memory, and is
+  gone when the meeting ends.
+- What is measured of a voice, 256 numbers, is kept in `voices.json` in the [folder of the app](#remove-it), so that the next
+  meetings [know the person](#people-it-knows). Nobody can hear the voice from them, but they can recognise the person, so
+  treat the file as private. It is not sent anywhere, and is not in your Documents folder, where other apps could copy it.
+  A voice with a name stays until you choose **Forget**; one without a name goes when the text of its meeting is deleted. With
+  **Remember voices** off, nothing of a voice is kept after the meeting.
 - The microphone is on only while the button says "One moment…" or "Recording…", and during a meeting. What the computer
   plays is recorded only during a meeting.
 - The only connection is to [huggingface.co](https://huggingface.co/TelegramMessenger/TinyASR), to download speech models,
@@ -236,6 +262,7 @@ cargo test -p say-it-down
 | `app/src/speech.rs`, `audio.rs` | Recognition and the microphone |
 | `app/src/meeting.rs` | Writing a meeting into a file |
 | `app/src/transcripts.rs` | The files of meetings: the list, names, Markdown, and what a crash left |
+| `app/src/people.rs` | The voices that are remembered between meetings |
 | `app/src/ui/meetings.rs` | The window with the meetings |
 | `app/src/voiceprint.rs`, `speakers.rs` | What a voice is like, and which phrases are of the same person |
 | `app/src/models.rs`, `voices.rs` | Downloading and updating models, and which model a keyboard language uses |

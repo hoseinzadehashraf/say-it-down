@@ -13,11 +13,13 @@ pub struct Settings {
     pub start_at_login: Option<bool>,
     /// The language of meetings, such as "fa"; None for that of the keyboard.
     pub meeting_language: Option<String>,
+    /// Whether voices are kept after a meeting, to recognise people in the next one.
+    pub remember_voices: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { push_to_talk: true, start_at_login: None, meeting_language: None }
+        Settings { push_to_talk: true, start_at_login: None, meeting_language: None, remember_voices: true }
     }
 }
 
@@ -72,7 +74,7 @@ mod tests {
         let folder = Folder(temporary.path().join("Say It Down"));
         assert_eq!(folder.settings(), Settings::default());
         assert_eq!(folder.place(), None);
-        let changed = Settings { push_to_talk: false, start_at_login: Some(true), meeting_language: Some("fa".into()) };
+        let changed = Settings { push_to_talk: false, start_at_login: Some(true), meeting_language: Some("fa".into()), remember_voices: false };
         folder.save_settings(&changed);
         folder.save_place(Place { x: 1880, y: -5 });
         assert_eq!(folder.settings(), changed);
@@ -84,7 +86,7 @@ mod tests {
     #[test]
     fn reads_settings_written_earlier() {
         let settings: Settings = serde_json::from_str(r#"{"push_to_talk":false,"start_at_login":true}"#).unwrap();
-        assert_eq!(settings, Settings { push_to_talk: false, start_at_login: Some(true), meeting_language: None });
+        assert_eq!(settings, Settings { push_to_talk: false, start_at_login: Some(true), meeting_language: None, remember_voices: true });
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
 component SwitchRow inherits Rectangle {
@@ -100,6 +101,10 @@ export component SettingsWindow inherits Window {
     in property <bool> has-meetings;
     callback push-to-talk-changed(bool);
     callback start-at-login-changed(bool);
+    in-out property <bool> remember-voices;
+    in property <[string]> people;          // whose voices are kept
+    callback remember-voices-changed(bool);
+    callback forget-clicked(string);
     callback meetings-clicked();
     callback update-clicked();
     callback quit-clicked();
@@ -154,6 +159,30 @@ export component SettingsWindow inherits Window {
                     VerticalLayout {
                         alignment: center;
                         PlainButton { text: "Meetings"; clicked => { root.meetings-clicked(); } }
+                    }
+                }
+                SwitchRow {
+                    name: "Remember voices";
+                    explanation: self.on ? "Recognises people that you named in an earlier meeting. Their voices are kept as numbers, only on this computer. Turning it off deletes them all."
+                        : "Off: people are numbered anew in each meeting, and nothing about their voices is kept.";
+                    on <=> root.remember-voices;
+                    toggled(on) => { root.remember-voices-changed(on); }
+                }
+                if root.remember-voices && root.people.length > 0: ScrollView {
+                    height: min(4, root.people.length) * 40px;
+                    VerticalLayout {
+                        alignment: start;
+                        for person in root.people: HorizontalLayout {
+                            height: 40px;
+                            padding-left: 12px;
+                            padding-right: 16px;
+                            spacing: 12px;
+                            Text { horizontal-stretch: 1; text: person; color: Theme.text; font-size: 13px; vertical-alignment: center; overflow: elide; }
+                            VerticalLayout {
+                                alignment: center;
+                                PlainButton { text: "Forget"; clicked => { root.forget-clicked(person); } }
+                            }
+                        }
                     }
                 }
             }

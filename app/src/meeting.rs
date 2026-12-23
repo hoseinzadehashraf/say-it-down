@@ -3,8 +3,9 @@
 
 use crate::audio::{Source, listen, loudness};
 use crate::models::save;
+use crate::people::{Known, People, number_of};
 use crate::platform::{LocalTime, local_time};
-use crate::speakers::{Live, Piece, who_said_what};
+use crate::speakers::{Live, MEMORABLE, Piece, Voice as Heard, recognise, voices, who_said_what};
 use crate::speech::{SAMPLE_RATE, append, load_model, start_session};
 use crate::transcripts::{Draft, Line, heading, parse, recover, rename};
 use crate::voiceprint::VoicePrinter;
@@ -85,6 +86,8 @@ pub struct Plan {
     pub onto: Option<PathBuf>,
     /// Keeps what is not in the text yet: see `recover`.
     pub draft: PathBuf,
+    /// Whose voices are known.
+    pub people: People,
 }
 
 /// A meeting being written. It ends when it is stopped or dropped.
@@ -646,6 +649,14 @@ struct Page {
     goes_on: bool,
     /// How many numbered speakers there were before.
     earlier: usize,
+    people: People,
+    /// Who may be recognised: as it was when the meeting began.
+    known: Vec<Known>,
+    /// Of the numbers in `Who`.
+    names: Vec<String>,
+    /// The highest number that anyone had so far. It is not given again when they are recognised.
+    highest: usize,
+    remembered: Instant,
     /// All of the meeting, to put right at the end who said what.
     entries: Vec<Entry>,
     knows_voices: bool,
@@ -670,6 +681,7 @@ impl Page {
             Some(path) => Page::go_on(path, clock, plan.voice.name, &plan.draft),
             None => Page::new(&plan.folder, clock, plan.voice.name, &plan.draft),
         }
+        .map(|page| Page { people: plan.people.clone(), known: plan.people.known(plan.onto.as_deref()), ..page })
     }
 
     fn new(folder: &Path, clock: LocalTime, language: &str, draft: &Path) -> io::Result<Page> {
@@ -699,9 +711,8 @@ impl Page {
 
     /// The heading only goes into the file with the first line.
     fn begin(path: PathBuf, file: File, clock: LocalTime, before: String, heading: String, draft: &Path) -> Page {
-        // Voices are not kept, so the speakers of this meeting get numbers of their own
-        let number = |line: Line| line.name.strip_prefix("Speaker ")?.parse::<usize>().ok();
-        let earlier = parse(&before).into_iter().filter_map(number).max().unwrap_or(0);
+        // Who is not recognised gets a number that nobody has
+        let earlier = parse(&before).into_iter().filter_map(|line| number_of(&line.name)).max().unwrap_or(0);
         let title = format!("{before}{heading}\n\n");
         let mut page = Page {
             path,
@@ -709,6 +720,11 @@ impl Page {
             clock,
             goes_on: !before.is_empty(),
             earlier,
+            people: People::default(),
+            known: vec![],
+            names: vec![],
+            highest: earlier,
+            remembered: Instant::now(),
             text: title.clone().into_bytes(),
             title,
             entries: vec![],
@@ -727,7 +743,9 @@ impl Page {
     }
 
     fn rename(&mut self, name: &str) -> Result<PathBuf, String> {
-        self.path = rename(&self.path, name)?;
+        let new = rename(&self.path, name)?;
+        self.people.meeting_renamed(&self.path, &new);
+        self.path = new;
         self.is_kept = false;
         self.keep_draft(true);
         Ok(self.path.clone())
@@ -777,6 +795,7 @@ impl Page {
             let voice = Piece { start: phrase.words[0].start, ..phrase.voice };
             self.entries.push(Entry { side, who, voice, text, goes_on: phrase.goes_on, joins: phrase.words[0].join });
         }
+        (self.names, self.highest) = self.names_of(&self.live.voices(), &self.names, self.highest);
         for (start, name, text) in self.lines(new) {
             let line = Line { time: self.clock.after(start as u32), name, text };
             self.text.extend(format!("{line}\n").into_bytes());
@@ -790,6 +809,10 @@ impl Page {
         }
         if std::mem::replace(&mut self.is_saved, result.is_ok()) != result.is_ok() {
             report(Progress::Saves(result.is_ok()));
+        }
+        // In case the app does not live to see the end
+        if self.knows_voices && self.remembered.elapsed() > Duration::from_secs(30) {
+            self.remember(self.live.voices());
         }
         true
     }
@@ -810,9 +833,36 @@ impl Page {
 
     fn name(&self, entry: &Entry) -> String {
         match (entry.side, entry.who) {
-            (Others, Some(number)) if self.knows_voices => format!("Speaker {}", self.earlier + number + 1),
+            (Others, Some(number)) if self.knows_voices => self.names[number].clone(),
             (side, _) => side.name().to_string(),
         }
+    }
+
+    /// The names of people by their voices. `before`: what they were called until now. Names stay, but who had only a
+    /// number may be recognised.
+    fn names_of(&self, voices: &[Option<Heard>], before: &[String], mut highest: usize) -> (Vec<String>, usize) {
+        let found = recognise(voices, &self.known, before);
+        let is_new = |name: &String| number_of(name).is_some_and(|number| number > self.earlier);
+        let mut names = before.to_vec();
+        for (i, found) in found.into_iter().enumerate() {
+            match found {
+                Some(name) if i < names.len() && is_new(&names[i]) => names[i] = name,
+                _ if i < names.len() => {}
+                Some(name) => names.push(name),
+                None => {
+                    highest += 1;
+                    names.push(format!("Speaker {highest}"));
+                }
+            }
+        }
+        (names, highest)
+    }
+
+    /// Keeps the voices of this meeting, for the next ones.
+    fn remember(&mut self, voices: Vec<Option<Heard>>) {
+        let voices = self.names.iter().zip(voices).filter_map(|(name, voice)| Some((name.clone(), voice.filter(|v| v.weight >= MEMORABLE)?.print)));
+        self.people.heard(&self.path, &voices.collect::<Vec<_>>(), &self.known);
+        self.remembered = Instant::now();
     }
 
     /// When each line began, who said it, and the text, from an entry on. Phrases of one sentence make one line.
@@ -860,12 +910,15 @@ impl Page {
         let before: Vec<Who> = theirs.iter().map(|&i| std::mem::take(&mut self.entries[i].who)).collect();
         let after = who_said_what(&pieces);
         theirs.iter().zip(&after).for_each(|(&i, who)| self.entries[i].who = *who);
+        let heard = voices(&pieces, &after);
+        let (names, _) = self.names_of(&heard, &[], self.earlier);
+        let names_before = std::mem::replace(&mut self.names, names);
         let mut text = self.title.clone();
         for (start, name, said) in self.lines(0) {
             text += &format!("{}\n", Line { time: self.clock.after(start as u32), name, text: said });
         }
         if text.as_bytes() == self.text {
-            return;
+            return self.remember(heard);
         }
         // Not if the user has changed it meanwhile
         let is_ours = std::fs::read(&self.path).is_ok_and(|now| now == self.text);
@@ -873,7 +926,10 @@ impl Page {
         if !matches!(saved, Some(Ok(()))) {
             eprintln!("{}: the speakers are not corrected: {saved:?}", self.path.display());
             theirs.iter().zip(before).for_each(|(&i, who)| self.entries[i].who = who);
+            self.names = names_before;
+            return self.remember(self.live.voices());
         }
+        self.remember(heard);
     }
 
     /// Leaves everything as it was before the meeting, which has no lines yet.
@@ -1125,6 +1181,46 @@ mod tests {
     }
 
     #[test]
+    fn people_keep_their_names_in_the_next_meetings() {
+        let temporary = tempfile::tempdir().unwrap();
+        let people = People::open(temporary.path().join("voices.json"), true);
+        let draft = temporary.path().join("draft.json");
+        let clock = LocalTime { year: 2026, month: 3, day: 9, hour: 10, minute: 0, second: 0 };
+        let meet = |onto: Option<&Path>, said: Vec<Phrase>| {
+            let page = match onto {
+                Some(path) => Page::go_on(path, clock, "English", &draft),
+                None => Page::new(temporary.path(), clock, "English", &draft),
+            };
+            let mut page = Page { people: people.clone(), known: people.known(onto), knows_voices: true, ..page.unwrap() };
+            for phrase in said {
+                page.write(vec![(Others, phrase)], &|_| {});
+            }
+            let names = |path: &Path| crate::transcripts::read(path).unwrap().into_iter().map(|l| l.name).filter(|n| !n.is_empty()).collect::<Vec<_>>();
+            let live = names(&page.path);
+            let End::Saved(path) = page.finish() else { panic!("not saved") };
+            let end = names(&path);
+            (path, live, end)
+        };
+        let says = |person: usize, start: f32, seconds: f32| by(person, seconds, phrase(start, "Hello.")).1;
+
+        let (first, ..) =
+            meet(None, vec![says(1, 1.0, 9.0), says(2, 11.0, 9.0), says(3, 21.0, 9.0), says(1, 31.0, 9.0), says(2, 41.0, 9.0), says(3, 51.0, 9.0)]);
+        assert_eq!(people.named(&first, &[("Speaker 2".into(), "Sara".into())]), ["Sara"]);
+
+        // Another meeting: a stranger, then Sara, who says little at first
+        let (_, live, end) =
+            meet(None, vec![says(5, 1.0, 9.0), says(2, 11.0, 1.5), says(2, 21.0, 9.0), says(6, 31.0, 9.0), says(2, 41.0, 9.0), says(1, 51.0, 9.0)]);
+        assert_eq!(live, ["Speaker 1", "Speaker 2", "Sara", "Speaker 3", "Sara", "Speaker 4"]);
+        assert_eq!(end, ["Speaker 1", "Sara", "Sara", "Speaker 2", "Sara", "Speaker 3"], "who was known all along has no number");
+
+        // The first one goes on: here it also knows who has no name
+        crate::transcripts::name_speakers(&first, &[("Speaker 2".into(), "Sara".into())]).unwrap();
+        let (_, _, end) =
+            meet(Some(&first), vec![says(3, 1.0, 9.0), says(7, 11.0, 9.0), says(2, 21.0, 9.0), says(3, 31.0, 9.0), says(7, 41.0, 9.0), says(2, 51.0, 9.0)]);
+        assert_eq!(end[6..], ["Speaker 3", "Speaker 4", "Sara", "Speaker 3", "Speaker 4", "Sara"]);
+    }
+
+    #[test]
     fn cuts_where_another_person_may_begin() {
         let mut words = said(0.0, "Shall we start? Yes, let us go “now.” Fine");
         words.last_mut().unwrap().start += 0.1;
@@ -1175,6 +1271,7 @@ mod tests {
             folder,
             onto: None,
             draft: temporary.path().join("draft.json"),
+            people: People::default(),
         };
         let run = |plan| {
             let (send, receive) = channel();

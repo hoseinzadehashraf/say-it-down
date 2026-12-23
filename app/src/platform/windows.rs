@@ -450,6 +450,23 @@ pub fn open_file(path: &Path) {
     open(&path.display().to_string());
 }
 
+/// What people call the place of `discard`.
+pub const BIN: &str = "Recycle Bin";
+
+/// Moves a file to the Recycle Bin. Windows asks first if it has none for this disk.
+pub fn discard(path: &Path) -> std::io::Result<()> {
+    use windows_sys::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW, SHFileOperationW,
+    };
+    // It is a list, which ends with an empty one
+    let mut files = wide(&path.display().to_string());
+    files.push(0);
+    let flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING;
+    let mut what = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: files.as_ptr(), fFlags: flags as u16, ..unsafe { std::mem::zeroed() } };
+    let code = unsafe { SHFileOperationW(&mut what) };
+    if code == 0 && what.fAnyOperationsAborted == 0 { Ok(()) } else { Err(std::io::Error::other(format!("not deleted, code {code}"))) }
+}
+
 fn open(address: &str) {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     unsafe { ShellExecuteW(null_mut(), null(), wide(address).as_ptr(), null(), null(), SW_SHOWNORMAL) };
@@ -536,6 +553,18 @@ mod tests {
             k => format!("K{:02X}", k.wVk),
         });
         names.collect::<Vec<_>>().join(" ")
+    }
+
+    /// It stays in the Recycle Bin of whoever runs this.
+    #[test]
+    #[ignore = "puts a file into the Recycle Bin"]
+    fn discards_a_file_into_the_real_bin() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("say-it-down test, سلام.txt");
+        std::fs::write(&file, "test").unwrap();
+        discard(&file).unwrap();
+        assert!(!file.exists());
+        assert!(discard(&file).is_err());
     }
 
     #[test]

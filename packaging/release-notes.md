@@ -7,6 +7,7 @@ CHANGES
 **Write a meeting (Windows only for now).** Open **Meetings** in the settings or in the menu of the icon by the clock. Say It Down listens to your microphone and to what the speakers play, shows the text live, and writes it into a file in your Documents folder, with who says what.
 
 - Begin a new meeting, or continue an earlier one. All of them are in a list, and you can name them and export them as Markdown.
+- It remembers the voices of people that you name, and recognises them in the next meetings. Only numbers about the voices are kept, on your computer. **Remember voices** in the settings turns this off and deletes them.
 - If the app stops in the middle, the text is not lost.
 - The meeting has a language of its own.
 - The other speakers are told apart by their voices, and you can give them their names afterwards. They are a guess, so check who said what if it matters.

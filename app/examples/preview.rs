@@ -52,6 +52,8 @@ fn main() {
     button.show().unwrap();
     settings.set_push_to_talk(true);
     settings.set_has_meetings(true);
+    settings.set_remember_voices(true);
+    settings.set_people(ModelRc::new(VecModel::from_iter(["Sara".into(), "Tom".into()])));
     settings.set_version(env!("CARGO_PKG_VERSION").into());
     settings.show().unwrap();
     let meeting = MeetingsWindow::new().unwrap();

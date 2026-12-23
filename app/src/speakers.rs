@@ -1,6 +1,7 @@
 //! Tells from voice prints who said what. Nobody says how many people there are.
 
-use crate::voiceprint::{Print, likeness};
+use crate::people::Known;
+use crate::voiceprint::{Print, likeness, normalise};
 
 /// Something that one person said.
 #[derive(Clone, Debug)]
@@ -26,29 +27,55 @@ const RATHER: f32 = 0.3;
 const PASSING: f32 = 3.0;
 /// A piece whose voice says nothing belongs to who spoke this shortly before or after.
 const NEAR: f32 = 1.0;
+/// Someone from an earlier meeting is at least so much alike. In 33 meetings of AMI, with 35 people, the same person was
+/// 0.7 or more, and others were 0.6 or less.
+const KNOWN: f32 = 0.65;
+/// It takes this much speech to recognise someone. With 4 seconds or less, a few got the name of another.
+const ENOUGH: f32 = 5.0;
+/// And this much to remember them.
+pub const MEMORABLE: f32 = 3.0;
+
+/// The voice of one person, from all that they said.
+#[derive(Clone, Debug)]
+pub struct Voice {
+    pub print: Print,
+    /// In about seconds of speech, without the short pieces.
+    pub weight: f32,
+}
 
 /// The prints of one person.
 #[derive(Clone)]
 struct Group {
     sum: Print,
     weight: f32,
+    /// Without the short pieces.
+    solid: f32,
 }
 
 impl Group {
     fn new(print: &Print, seconds: f32) -> Group {
         // Above a few seconds, more sound no longer makes a print much better
         let weight = seconds.clamp(0.1, 4.0);
-        Group { sum: print.iter().map(|x| x * weight).collect(), weight }
+        Group { sum: print.iter().map(|x| x * weight).collect(), weight, solid: if seconds >= SOLID { weight } else { 0.0 } }
     }
 
     fn add(&mut self, other: &Group) {
         self.sum.iter_mut().zip(&other.sum).for_each(|(a, b)| *a += b);
         self.weight += other.weight;
+        self.solid += other.solid;
     }
 
     /// The average over all pairs of their prints.
     fn likeness(&self, other: &Group) -> f32 {
         likeness(&self.sum, &other.sum) / (self.weight * other.weight)
+    }
+}
+
+impl Group {
+    fn voice(&self) -> Voice {
+        let mut print = self.sum.clone();
+        normalise(&mut print);
+        Voice { print, weight: self.solid }
     }
 }
 
@@ -87,6 +114,47 @@ impl Live {
         }
         who
     }
+
+    /// Of everyone so far, by their number.
+    pub fn voices(&self) -> Vec<Option<Voice>> {
+        self.groups.iter().map(|group| Some(group.voice())).collect()
+    }
+}
+
+/// The voices of the people that `who_said_what` found, by their number. None if they said nothing that is long enough.
+pub fn voices(pieces: &[Piece], who: &[Option<usize>]) -> Vec<Option<Voice>> {
+    let mut groups: Vec<Option<Group>> = vec![None; who.iter().flatten().max().map_or(0, |most| most + 1)];
+    for (piece, who) in pieces.iter().zip(who) {
+        if let (Some(print), Some(who), true) = (&piece.print, who, piece.seconds >= SOLID) {
+            let new = Group::new(print, piece.seconds);
+            match &mut groups[*who] {
+                Some(group) => group.add(&new),
+                none => *none = Some(new),
+            }
+        }
+    }
+    groups.iter().map(|group| group.as_ref().map(Group::voice)).collect()
+}
+
+/// Who of the known people each voice is, if any. Nobody is two of them. `taken`: who is already found.
+pub fn recognise(voices: &[Option<Voice>], known: &[Known], taken: &[String]) -> Vec<Option<String>> {
+    let mut pairs = vec![];
+    for (i, voice) in voices.iter().enumerate() {
+        for (voice, known) in voice.iter().flat_map(|voice| known.iter().map(move |k| (voice, k))) {
+            let alike = likeness(&voice.print, &known.print);
+            if voice.weight >= ENOUGH && alike >= KNOWN && !taken.contains(&known.name) {
+                pairs.push((alike, i, &known.name));
+            }
+        }
+    }
+    pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut found = vec![None; voices.len()];
+    for (_, i, name) in pairs {
+        if found[i].is_none() && !found.contains(&Some(name)) {
+            found[i] = Some(name);
+        }
+    }
+    found.into_iter().map(|name| name.cloned()).collect()
 }
 
 /// Numbers people when all is said, in the order in which they first spoke. Better than `Live`, which can't take back
@@ -237,6 +305,19 @@ mod tests {
         assert_eq!(who_said_what(&pieces), [Some(0), Some(0), Some(1), None]);
         assert_eq!(who_said_what(&[unclear(0.0)]), [None]);
         assert_eq!(who_said_what(&[]), []);
+    }
+
+    #[test]
+    fn recognises_people_from_earlier_meetings() {
+        let known = |name: &str, person: usize| Known { name: name.into(), is_here: false, print: piece(person, 0.3, 3.0).print.unwrap() };
+        let voice = |person: usize, weight: f32| Some(Voice { print: piece(person, 1.7, 3.0).print.unwrap(), weight });
+        let all = [known("Sara", 3), known("Tom", 5), known("Sara", 8)];
+        let some = |name: &str| Some(name.to_string());
+        assert_eq!(recognise(&[voice(5, 30.0), voice(1, 30.0), voice(3, 30.0), None], &all, &[]), [some("Tom"), None, some("Sara"), None]);
+        assert_eq!(recognise(&[voice(8, 30.0)], &all, &[]), [some("Sara")], "sounds different in another meeting");
+        assert_eq!(recognise(&[voice(5, 1.0)], &all, &[]), [None], "too little to be sure");
+        assert_eq!(recognise(&[voice(3, 30.0), voice(3, 30.0)], &all, &[]).iter().flatten().count(), 1, "nobody is two people");
+        assert_eq!(recognise(&[voice(3, 30.0)], &all, &["Sara".into()]), [None]);
     }
 
     #[test]

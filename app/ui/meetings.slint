@@ -42,6 +42,9 @@ export component MeetingsWindow inherits Window {
     callback save-names-clicked();
     callback open-clicked();
     callback export-clicked();
+    callback delete-clicked();
+    in-out property <bool> deleting;        // asks whether to
+    in property <string> bin: "Recycle Bin";
     callback closed();
 
     // Goes along with the newest words, unless the user scrolls back
@@ -76,7 +79,7 @@ export component MeetingsWindow inherits Window {
     keys := FocusScope {
         capture-key-pressed(e) => {
             if (e.text == Key.Escape) {
-                if (root.naming) { root.naming = false; } else { root.closed(); }
+                if (root.deleting) { root.deleting = false; } else if (root.naming) { root.naming = false; } else { root.closed(); }
                 return accept;
             }
             return reject;
@@ -194,11 +197,26 @@ export component MeetingsWindow inherits Window {
                     }
                     if root.new-name != root.name: PlainButton { text: "Rename"; clicked => { root.renamed(root.new-name); } }
                 }
-                if !root.is-live: HorizontalLayout {
+                if !root.is-live && root.deleting: HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Delete this meeting? Its text goes to the " + root.bin + ".";
+                        color: Theme.text;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    // First, as it is where "Delete" was: a double click must not delete
+                    PlainButton { text: "Keep it"; clicked => { root.deleting = false; } }
+                    PlainButton { text: "Delete"; is-main: true; clicked => { root.deleting = false; root.delete-clicked(); } }
+                }
+                if !root.is-live && !root.deleting: HorizontalLayout {
                     spacing: 8px;
                     PlainButton { text: root.naming ? "Back to the text" : "Who spoke?"; enabled: root.speakers.length > 0; clicked => { root.names-clicked(); } }
                     PlainButton { text: "Open file"; clicked => { root.open-clicked(); } }
                     PlainButton { text: "Export as Markdown"; clicked => { root.export-clicked(); } }
+                    PlainButton { text: "Delete"; enabled: !root.is-waiting; clicked => { root.deleting = true; } }
                     Rectangle { horizontal-stretch: 1; }
                 }
                 if root.message != "": Text { text: root.message; color: Theme.text-quiet; font-size: 12px; wrap: word-wrap; }

@@ -28,6 +28,16 @@ pub fn open_file(path: &Path) {
     let _ = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" }).arg(path).spawn();
 }
 
+/// What people call the place of `discard`.
+pub const BIN: &str = "Trash";
+
+/// Moves a file to the bin of the desktop.
+pub fn discard(path: &Path) -> std::io::Result<()> {
+    let (program, first) = if cfg!(target_os = "macos") { ("trash", None) } else { ("gio", Some("trash")) };
+    let status = std::process::Command::new(program).args(first).arg(path).status()?;
+    if status.success() { Ok(()) } else { Err(std::io::Error::other(format!("{program}: {status}"))) }
+}
+
 /// False if another process has locked the file. The lock ends with this process.
 pub fn lock(file: &Path) -> bool {
     use std::os::fd::AsRawFd;

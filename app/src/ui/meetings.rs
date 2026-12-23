@@ -122,6 +122,16 @@ impl App {
                     });
                 }
             });
+            window.set_bin(platform::BIN.into());
+            forward!(window, on_delete_clicked, |app| {
+                if let Some(path) = app.meetings.chosen.borrow().clone() {
+                    // Windows may ask something, if there is no Recycle Bin
+                    std::thread::spawn(move || {
+                        let result = platform::discard(&path);
+                        tell(News::Deleted(path, result.map_err(|e| e.to_string())));
+                    });
+                }
+            });
             forward!(window, on_closed, |app| app.with_meetings(|w| drop(w.hide())));
             *self.meetings.window.borrow_mut() = Some(window);
         }
@@ -145,7 +155,11 @@ impl App {
     /// Reads the folder, which can take a moment. `News::Meetings` brings the result.
     fn list_meetings(&self) {
         let folder = self.controller.borrow().devices.meeting_folder.clone();
-        std::thread::spawn(move || tell(News::Meetings(list(&folder))));
+        let people = self.people.clone();
+        std::thread::spawn(move || {
+            people.tidy(&folder);
+            tell(News::Meetings(list(&folder)));
+        });
     }
 
     pub(super) fn meetings_listed(&self, mut all: Vec<Saved>) {
@@ -187,6 +201,7 @@ impl App {
     pub(super) fn choose_meeting(&self, path: PathBuf) {
         self.with_meetings(|window| {
             window.set_naming(false);
+            window.set_deleting(false);
             window.set_message("".into());
         });
         *self.meetings.chosen.borrow_mut() = Some(path.clone());
@@ -289,7 +304,10 @@ impl App {
             return;
         }
         match rename(&path, name) {
-            Ok(new) => self.meeting_has_name(&path, &new),
+            Ok(new) => {
+                self.people.meeting_renamed(&path, &new);
+                self.meeting_has_name(&path, &new);
+            }
             Err(problem) => self.with_meetings(|w| w.set_message(problem.into())),
         }
     }
@@ -325,15 +343,34 @@ impl App {
         }
         match name_speakers(&path, &names) {
             Ok(()) => {
+                let known = self.people.named(&path, &names);
+                self.show_people();
                 self.choose_meeting(path);
                 self.list_meetings();
-                self.with_meetings(|w| w.set_message("The names are in the text".into()));
+                let mut message = "The names are in the text.".to_string();
+                if !known.is_empty() {
+                    message += &format!(" The next meetings will recognise {}.", known.join(", "));
+                }
+                self.with_meetings(|w| w.set_message(message.into()));
             }
             Err(e) => {
                 eprintln!("{}: {e}", path.display());
                 self.with_meetings(|w| w.set_message("Couldn't change the file. Is it open in another app, or gone?".into()));
             }
         }
+    }
+
+    pub(super) fn deleted(&self, path: &Path, result: Result<(), String>) {
+        let is_chosen = self.meetings.chosen.borrow().as_deref() == Some(path);
+        if let Err(e) = result {
+            eprintln!("{}: {e}", path.display());
+            if is_chosen && path.exists() {
+                self.with_meetings(|w| w.set_message("Couldn't delete it. Is the file open in another app?".into()));
+            }
+        } else if is_chosen {
+            self.close_text();
+        }
+        self.list_meetings();
     }
 
     pub(super) fn exported(&self, path: &Path, result: Result<PathBuf, String>) {

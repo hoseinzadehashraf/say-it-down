@@ -5,6 +5,7 @@
 use say_it_down::audio::Source;
 use say_it_down::meeting::{Meeting, Plan, Progress, write_recordings};
 use say_it_down::models::{VOICE_DETECTOR, VOICE_PRINTS};
+use say_it_down::people::People;
 use say_it_down::voices::Language;
 use std::path::PathBuf;
 use std::sync::mpsc::channel;
@@ -24,6 +25,7 @@ fn main() {
         folder: folder.into(),
         onto: None,
         draft: PathBuf::from(folder).join("draft.json"),
+        people: People::open(PathBuf::from(folder).join("voices.json"), true),
     };
     let end = Duration::from_secs_f64(seconds.parse().expect("seconds"));
     let begin = Instant::now();

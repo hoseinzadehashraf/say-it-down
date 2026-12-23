@@ -4,6 +4,7 @@ pub mod audio;
 pub mod controller;
 pub mod meeting;
 pub mod models;
+pub mod people;
 pub mod platform;
 pub mod settings;
 pub mod speakers;
