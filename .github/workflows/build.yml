@@ -3,7 +3,6 @@ name: Build
 on:
   push:
     branches: [main]
-    tags: ['v*']
     paths-ignore: ['**.md', 'docs/**']
   pull_request:
   workflow_dispatch:
@@ -13,17 +12,40 @@ permissions:
 
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: true
+  # One after the other, so that each push gets a version of its own
+  queue: max
 
 env:
   CARGO_TERM_COLOR: never
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      released: ${{ steps.version.outputs.released }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: version
+        run: |
+          version="$(bash packaging/next-version.sh)"
+          # A second run of the same push must not release it again
+          if [ -n "$(git tag --contains HEAD 'v*')" ]; then released=true; else released=false; fi
+          printf 'version=%s\nreleased=%s\n' "$version" "$released" | tee -a "$GITHUB_OUTPUT"
+
   windows:
+    needs: version
     runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+      - name: Set the version
+        shell: bash
+        run: perl -0pi -e 's/(name = "say-it-down"\r?\nversion = ")[^"]*/$1$ENV{VERSION}/' app/Cargo.toml Cargo.lock
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked -p say-it-down
       - run: cargo build --release --locked -p say-it-down
@@ -33,11 +55,17 @@ jobs:
           path: target/release/say-it-down.exe
 
   linux:
+    needs: version
     # The oldest one offered, so that the app also starts on older systems
     runs-on: ubuntu-22.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+      - name: Set the version
+        shell: bash
+        run: perl -0pi -e 's/(name = "say-it-down"\r?\nversion = ")[^"]*/$1$ENV{VERSION}/' app/Cargo.toml Cargo.lock
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libfontconfig-dev libxkbcommon-x11-0 pkg-config xvfb
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked -p say-it-down
@@ -54,10 +82,16 @@ jobs:
             target/generate-rpm/*.rpm
 
   mac:
+    needs: version
     runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+      - name: Set the version
+        shell: bash
+        run: perl -0pi -e 's/(name = "say-it-down"\r?\nversion = ")[^"]*/$1$ENV{VERSION}/' app/Cargo.toml Cargo.lock
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked -p say-it-down
       - name: The whole app, with real keys and mouse
@@ -78,18 +112,20 @@ jobs:
           name: say-it-down-mac
           path: target/dist/*.dmg
 
-  # A tag such as v0.1.0 makes a release with the files above
+  # Every push to main that passes becomes a release, with the files above
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, linux, mac]
+    if: github.event_name == 'push' && needs.version.outputs.released == 'false'
+    needs: [version, windows, linux, mac]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-      - run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" app/Cargo.toml
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
           pattern: say-it-down-*
@@ -98,4 +134,7 @@ jobs:
           mkdir files
           find downloaded -type f -exec mv {} files/ \;
           (cd files && sha256sum * > SHA256SUMS && cat SHA256SUMS)
-          gh release create "$GITHUB_REF_NAME" files/* --verify-tag --prerelease --title "Say It Down ${GITHUB_REF_NAME#v} (beta)" --notes-file packaging/release-notes.md
+          last="$(git describe --tags --abbrev=0 --match 'v*')"
+          git log --no-merges --format='- %s' "$last..HEAD" > changes.md
+          sed -e '/^CHANGES$/{r changes.md' -e 'd}' packaging/release-notes.md > notes.md
+          gh release create "v$VERSION" files/* --target "$GITHUB_SHA" --prerelease --title "Say It Down $VERSION (beta)" --notes-file notes.md

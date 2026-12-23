@@ -247,8 +247,10 @@ GitHub builds and tests every push to `main` that changes more than texts and pi
 - **Linux**: `cargo build --release -p say-it-down`, then `cargo deb -p say-it-down --no-build --no-strip` and
   `cargo generate-rpm -p app`
 
-To make a release, set the version in `app/Cargo.toml` and push a tag with it, such as `v0.1.0`. GitHub then builds the
-files and adds them to a new release.
+Each of these pushes that passes on all three systems also becomes a release, with the commit messages as its list of
+changes. GitHub counts the last number of the version up by itself: 0.2.1, 0.2.2 and so on. For a bigger step, set the
+version in `app/Cargo.toml`, such as `0.3.0`. For a push without a build and release, write
+`[skip ci]` in the message of its last commit.
 
 ## Licence
 
