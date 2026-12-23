@@ -1,0 +1,294 @@
+import { LineEdit, ListView, ScrollView } from "std-widgets.slint";
+import { LanguageField } from "language.slint";
+import { PlainButton } from "settings.slint";
+import { Theme } from "theme.slint";
+
+export struct MeetingItem { name: string, detail: string, live: bool }
+export struct TextRow { time: string, name: string, text: string, heading: bool, hearing: bool, right-to-left: bool }
+export struct SpeakerRow { name: string, said: string, new-name: string }
+
+// All meetings, and the text of one of them: as it is written, or an earlier one
+export component MeetingsWindow inherits Window {
+    // The next meeting, or the one that is being written
+    in property <bool> in-meeting;
+    in property <bool> is-ending;
+    in property <bool> is-waiting;          // for its models
+    in property <string> status;
+    in property <[string]> languages: ["Same as the keyboard"];
+    in-out property <int> language;
+    pure callback find-language(string) -> [int];
+    callback language-changed(int);
+    callback new-clicked();
+    callback continue-clicked();
+    callback stop-clicked();
+    callback cancel-clicked();
+
+    // The list
+    in property <[MeetingItem]> meetings;
+    in property <int> chosen: -1;
+    callback meeting-clicked(int);
+
+    // The text of the chosen one
+    in property <bool> has-text;            // the area for it is open
+    in property <bool> is-live;             // it is the one that is being written
+    in property <string> name;
+    in-out property <string> new-name;
+    in property <[TextRow]> rows;
+    in property <string> message;
+    in-out property <bool> naming;
+    in-out property <[SpeakerRow]> speakers;
+    callback renamed(string);
+    callback names-clicked();
+    callback save-names-clicked();
+    callback open-clicked();
+    callback export-clicked();
+    callback closed();
+
+    // Goes along with the newest words, unless the user scrolls back
+    in-out property <bool> follows: true;
+    property <int> times-to-end;
+    property <length> list-width: 320px;
+
+    public function to-top() { text.content-y = 0px; }
+    // The heights of the rows are only known once they were shown, so once is not enough
+    public function to-end() { root.times-to-end = 5; }
+
+    title: "Say It Down: meetings";
+    icon: @image-url("icon-256.png");
+    background: Theme.surface;
+    default-font-size: 14px;
+    min-width: root.has-text ? 760px : root.list-width;
+    min-height: 440px;
+    preferred-width: root.list-width;
+    preferred-height: 560px;
+    forward-focus: keys;
+    changed naming => { keys.focus(); }
+
+    Timer {
+        interval: 100ms;
+        running: (root.is-live && root.follows) || root.times-to-end > 0;
+        triggered => {
+            root.times-to-end = max(0, root.times-to-end - 1);
+            text.ensure-row-visible(root.rows.length - 1, ScrollBehavior.instant);
+        }
+    }
+
+    keys := FocusScope {
+        capture-key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                if (root.naming) { root.naming = false; } else { root.closed(); }
+                return accept;
+            }
+            return reject;
+        }
+
+        // On the left: start, and choose
+        VerticalLayout {
+            x: 0;
+            width: root.list-width;
+            padding: 20px;
+            padding-bottom: 12px;
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                if !root.in-meeting && !root.is-waiting: PlainButton { text: "New meeting"; is-main: true; clicked => { root.new-clicked(); } }
+                if !root.in-meeting && !root.is-waiting: PlainButton {
+                    text: "Continue";
+                    enabled: root.chosen >= 0;
+                    clicked => { root.continue-clicked(); }
+                }
+                if root.in-meeting: PlainButton { text: "Stop meeting"; is-main: true; enabled: !root.is-ending; clicked => { root.stop-clicked(); } }
+                if !root.in-meeting && root.is-waiting: PlainButton { text: "Cancel"; clicked => { root.cancel-clicked(); } }
+            }
+            Text {
+                text: root.in-meeting || root.is-waiting ? root.status
+                    : root.chosen >= 0 ? "Continue adds to the meeting that you chose."
+                    : root.meetings.length > 0 ? "To add to an earlier meeting, choose it below." : "Tell the others first, and use headphones.";
+                color: Theme.text-quiet;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                Text { text: "Language"; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                LanguageField {
+                    horizontal-stretch: 1;
+                    languages: root.languages;
+                    current: root.language;
+                    enabled: !root.in-meeting && !root.is-waiting;
+                    name: "Language of the meeting";
+                    find(query) => { root.find-language(query) }
+                    chosen(language) => {
+                        root.language = language;
+                        root.language-changed(language);
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.edge; }
+            Rectangle {
+                vertical-stretch: 1;
+                if root.meetings.length == 0: Text {
+                    y: 4px;
+                    x: 0;
+                    width: parent.width;
+                    text: "Your meetings will be here. They are text files in Documents › Say It Down.";
+                    color: Theme.text-quiet;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                ListView {
+                    for meeting[i] in root.meetings: Rectangle {
+                        height: 50px;
+                        border-radius: 8px;
+                        background: i == root.chosen ? Theme.disc-hover : item.has-hover ? Theme.disc : transparent;
+                        border-width: item-focus.has-focus ? 2px : 0px;
+                        border-color: Theme.accent;
+                        accessible-role: list-item;
+                        accessible-label: meeting.name + ". " + meeting.detail;
+                        accessible-item-selectable: true;
+                        accessible-item-selected: i == root.chosen;
+                        accessible-action-default => { root.meeting-clicked(i); }
+                        item := TouchArea { mouse-cursor: pointer; clicked => { root.meeting-clicked(i); } }
+                        item-focus := FocusScope {
+                            focus-on-click: false;
+                            key-pressed(e) => {
+                                if (e.text == " " || e.text == Key.Return) { root.meeting-clicked(i); return accept; }
+                                return reject;
+                            }
+                        }
+                        if meeting.live: Rectangle { x: parent.width - 22px; width: 8px; height: 8px; border-radius: 4px; background: Theme.accent; }
+                        Text {
+                            x: 10px; y: 7px;
+                            width: parent.width - (meeting.live ? 38px : 24px);
+                            text: meeting.name; color: Theme.text; font-size: 13px; font-weight: 600; overflow: elide;
+                        }
+                        Text {
+                            x: 10px; y: 27px;
+                            width: parent.width - (meeting.live ? 38px : 24px);
+                            text: meeting.detail; color: Theme.text-quiet; font-size: 12px; overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+
+        // On the right: the text
+        Rectangle {
+            visible: root.has-text;
+            x: root.list-width;
+            width: max(0px, root.width - root.list-width);
+            Rectangle { x: 0; width: 1px; background: Theme.edge; }
+            VerticalLayout {
+                padding: 20px;
+                padding-bottom: 12px;
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        text <=> root.new-name;
+                        placeholder-text: "Name of the meeting";
+                        accessible-label: "Name of the meeting";
+                        accepted(name) => { root.renamed(name); }
+                    }
+                    if root.new-name != root.name: PlainButton { text: "Rename"; clicked => { root.renamed(root.new-name); } }
+                }
+                if !root.is-live: HorizontalLayout {
+                    spacing: 8px;
+                    PlainButton { text: root.naming ? "Back to the text" : "Who spoke?"; enabled: root.speakers.length > 0; clicked => { root.names-clicked(); } }
+                    PlainButton { text: "Open file"; clicked => { root.open-clicked(); } }
+                    PlainButton { text: "Export as Markdown"; clicked => { root.export-clicked(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if root.message != "": Text { text: root.message; color: Theme.text-quiet; font-size: 12px; wrap: word-wrap; }
+                Rectangle {
+                    vertical-stretch: 1;
+                    text := ListView {
+                        visible: !root.naming;
+                        scrolled => { root.times-to-end = 0; root.follows = self.content-y <= self.visible-height - self.content-height + 40px; }
+                        for row in root.rows: HorizontalLayout {
+                            padding-top: row.heading ? 10px : row.name == "" ? 2px : 8px;
+                            padding-bottom: row.heading ? 4px : 0px;
+                            padding-right: 16px;
+                            spacing: 12px;
+                            if !row.heading: VerticalLayout {
+                                padding-top: 1px;
+                                alignment: start;
+                                Text { width: 56px; text: row.time; color: Theme.text-quiet; font-size: 11px; }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 1px;
+                                if row.name != "": Text {
+                                    text: row.name;
+                                    color: row.name == "Me" ? Theme.accent : Theme.text;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    horizontal-alignment: row.right-to-left ? right : left;
+                                }
+                                Text {
+                                    text: row.text;
+                                    color: row.heading || row.hearing ? Theme.text-quiet : Theme.text;
+                                    font-size: row.heading ? 12px : 14px;
+                                    font-weight: row.heading ? 600 : 400;
+                                    font-italic: row.hearing;
+                                    wrap: word-wrap;
+                                    horizontal-alignment: row.right-to-left ? right : left;
+                                }
+                            }
+                        }
+                    }
+                    if root.is-live && root.rows.length <= 1: Text {
+                        text: "Listening. The words appear here as they are said.";
+                        color: Theme.text-quiet;
+                        font-size: 13px;
+                    }
+                    if root.naming: VerticalLayout {
+                        spacing: 10px;
+                        Text {
+                            text: "Write their names, and they go into the text. Give two the same name if they are one person.";
+                            color: Theme.text-quiet;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                        ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                alignment: start;
+                                for speaker in root.speakers: HorizontalLayout {
+                                    height: 58px;
+                                    padding-top: 6px;
+                                    padding-bottom: 6px;
+                                    padding-right: 16px;
+                                    spacing: 14px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text { text: speaker.name; color: Theme.text; font-size: 13px; font-weight: 600; overflow: elide; }
+                                        Text { text: speaker.said; color: Theme.text-quiet; font-size: 12px; overflow: elide; }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        LineEdit {
+                                            width: 170px;
+                                            placeholder-text: "Name";
+                                            text <=> speaker.new-name;
+                                            accessible-label: "Name of " + speaker.name;
+                                            accepted => { root.save-names-clicked(); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            PlainButton { text: "Save names"; is-main: true; clicked => { root.save-names-clicked(); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

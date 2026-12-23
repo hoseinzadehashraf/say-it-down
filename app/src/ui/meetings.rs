@@ -1,0 +1,415 @@
+//! The window with all meetings, and the text of the one that is being written.
+
+use super::*;
+use crate::transcripts::{Line, Saved, export, list, name_of, name_speakers, read, rename, speakers};
+
+/// The first in the list of languages for a meeting.
+const AS_KEYBOARD: &str = "Same as the keyboard";
+/// In logical pixels, once there is a text to show.
+const WIDE: f32 = 940.0;
+
+#[derive(Default)]
+pub struct Meetings {
+    window: RefCell<Option<MeetingsWindow>>,
+    all: RefCell<Vec<Saved>>,
+    /// The one whose text the window shows.
+    chosen: RefCell<Option<PathBuf>>,
+    live: RefCell<Option<Live>>,
+    /// The meeting that has just ended: its text is shown from the end, where the new lines are.
+    ended: RefCell<Option<PathBuf>>,
+}
+
+/// The text of the meeting that is being written.
+struct Live {
+    path: PathBuf,
+    rows: Rc<VecModel<TextRow>>,
+    /// Who said the last line.
+    last: String,
+    /// How many rows at the end may still change.
+    hearing: usize,
+}
+
+impl Live {
+    fn add(&mut self, line: &Line) {
+        let row = row(line, &mut self.last);
+        self.rows.insert(self.rows.row_count() - self.hearing, row);
+    }
+
+    fn hear(&mut self, lines: &[Line]) {
+        let last = &mut self.last.clone();
+        let new: Vec<TextRow> = lines.iter().map(|line| TextRow { hearing: true, ..row(line, last) }).collect();
+        let first = self.rows.row_count() - self.hearing;
+        for (i, row) in new.iter().enumerate() {
+            if i < self.hearing { self.rows.set_row_data(first + i, row.clone()) } else { self.rows.push(row.clone()) }
+        }
+        (new.len()..self.hearing).for_each(|_| drop(self.rows.remove(first + new.len())));
+        self.hearing = new.len();
+    }
+}
+
+/// `last`: who said the line before. Who goes on is not named again.
+fn row(line: &Line, last: &mut String) -> TextRow {
+    let name = if *last == line.name { "" } else { &line.name };
+    let row = TextRow {
+        time: line.time.as_str().into(),
+        name: name.into(),
+        text: line.text.as_str().into(),
+        heading: line.is_heading(),
+        hearing: false,
+        right_to_left: is_right_to_left(&line.text),
+    };
+    last.clone_from(&line.name);
+    row
+}
+
+/// By the first letter that has a direction: Hebrew and Arabic letters are together.
+fn is_right_to_left(text: &str) -> bool {
+    text.chars().find(|c| c.is_alphabetic()).is_some_and(|c| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}'))
+}
+
+fn rows(lines: &[Line]) -> (Rc<VecModel<TextRow>>, String) {
+    let mut last = String::new();
+    (Rc::new(VecModel::from_iter(lines.iter().map(|line| row(line, &mut last)))), last)
+}
+
+impl App {
+    pub(super) fn open_meetings(&self) {
+        if self.meetings.window.borrow().is_none() {
+            let window = match MeetingsWindow::new() {
+                Ok(window) => window,
+                Err(e) => return eprintln!("meetings: {e}"),
+            };
+            let languages = voices::all().into_iter().map(|(_, name)| name.into());
+            window.set_languages(ModelRc::new(VecModel::from_iter([AS_KEYBOARD.into()].into_iter().chain(languages))));
+            window.on_find_language(|query| {
+                let keyboard = AS_KEYBOARD.to_lowercase().contains(&query.trim().to_lowercase()).then_some(0);
+                let found = voices::find(&query).into_iter().map(|i| i as i32 + 1);
+                ModelRc::new(VecModel::from_iter(keyboard.into_iter().chain(found)))
+            });
+            let chosen = self.settings.borrow().meeting_language.clone();
+            window.set_language(voices::all().iter().position(|l| Some(l.0) == chosen.as_deref()).map_or(0, |i| i as i32 + 1));
+            forward!(window, on_language_changed, |app, index| {
+                let language = usize::try_from(index - 1).ok().and_then(|i| voices::all().get(i).map(|l| l.0.to_string()));
+                app.change_settings(|s| s.meeting_language = language);
+                app.use_meeting_language();
+            });
+            forward!(window, on_new_clicked, |app| app.control(|c| c.start_meeting(None)));
+            forward!(window, on_continue_clicked, |app| {
+                let onto = app.meetings.chosen.borrow().clone();
+                app.control(|c| c.start_meeting(onto));
+            });
+            forward!(window, on_stop_clicked, |app| app.control(|c| c.stop_meeting()));
+            forward!(window, on_cancel_clicked, |app| app.control(|c| c.cancel_meeting()));
+            forward!(window, on_meeting_clicked, |app, index| {
+                let path = app.meetings.all.borrow().get(index as usize).map(|m| m.path.clone());
+                if let Some(path) = path {
+                    app.choose_meeting(path);
+                }
+            });
+            forward!(window, on_renamed, |app, name| app.rename_meeting(&name));
+            forward!(window, on_names_clicked, |app| app.with_meetings(|w| w.set_naming(!w.get_naming())));
+            forward!(window, on_save_names_clicked, |app| app.save_names());
+            forward!(window, on_open_clicked, |app| {
+                if let Some(path) = &*app.meetings.chosen.borrow() {
+                    platform::open_file(path);
+                }
+            });
+            forward!(window, on_export_clicked, |app| {
+                if let Some(path) = app.meetings.chosen.borrow().clone() {
+                    std::thread::spawn(move || {
+                        let result = export(&path);
+                        tell(News::Exported(path, result.map_err(|e| e.to_string())));
+                    });
+                }
+            });
+            forward!(window, on_closed, |app| app.with_meetings(|w| drop(w.hide())));
+            *self.meetings.window.borrow_mut() = Some(window);
+        }
+        self.list_meetings();
+        self.render_meetings();
+        self.with_meetings(|window| {
+            window.global::<Theme>().set_animated(platform::is_animated());
+            if let Err(e) = window.show() {
+                eprintln!("meetings: {e}");
+            }
+            bring_to_front(window);
+        });
+    }
+
+    fn with_meetings(&self, action: impl FnOnce(&MeetingsWindow)) {
+        if let Some(window) = &*self.meetings.window.borrow() {
+            action(window);
+        }
+    }
+
+    /// Reads the folder, which can take a moment. `News::Meetings` brings the result.
+    fn list_meetings(&self) {
+        let folder = self.controller.borrow().devices.meeting_folder.clone();
+        std::thread::spawn(move || tell(News::Meetings(list(&folder))));
+    }
+
+    pub(super) fn meetings_listed(&self, mut all: Vec<Saved>) {
+        // The file of a new one is empty until someone speaks
+        if let Some(live) = &*self.meetings.live.borrow()
+            && !all.iter().any(|m| m.path == live.path)
+        {
+            all.insert(0, Saved { path: live.path.clone(), name: name_of(&live.path), began: String::new(), latest: String::new(), people: vec![] });
+        }
+        *self.meetings.all.borrow_mut() = all;
+        self.render_list();
+    }
+
+    fn render_list(&self) {
+        let (all, chosen, live) = (self.meetings.all.borrow(), self.meetings.chosen.borrow(), self.meetings.live.borrow());
+        self.with_meetings(|window| {
+            let item = |m: &Saved| {
+                let people = if m.people.is_empty() { String::new() } else { format!(" · {}", m.people.join(", ")) };
+                let live = live.as_ref().is_some_and(|l| l.path == m.path);
+                let detail = if live { "Being written now".into() } else { format!("{}{people}", m.latest) };
+                MeetingItem { name: m.name.as_str().into(), detail: detail.into(), live }
+            };
+            window.set_meetings(ModelRc::new(VecModel::from_iter(all.iter().map(item))));
+            window.set_chosen(all.iter().position(|m| Some(&m.path) == chosen.as_ref()).map_or(-1, |i| i as i32));
+        });
+    }
+
+    pub(super) fn render_meetings(&self) {
+        let controller = self.controller.borrow();
+        self.with_meetings(|window| {
+            window.set_in_meeting(controller.is_in_meeting());
+            window.set_is_ending(controller.is_meeting_ending());
+            window.set_is_waiting(controller.is_meeting_awaited());
+            window.set_status(controller.meeting_status().into());
+        });
+    }
+
+    /// Shows the text of a meeting.
+    pub(super) fn choose_meeting(&self, path: PathBuf) {
+        self.with_meetings(|window| {
+            window.set_naming(false);
+            window.set_message("".into());
+        });
+        *self.meetings.chosen.borrow_mut() = Some(path.clone());
+        self.render_list();
+        let live = self.meetings.live.borrow().as_ref().filter(|live| live.path == path).map(|live| live.rows.clone());
+        if let Some(rows) = live {
+            return self.show_text(rows, true, &[]);
+        }
+        std::thread::spawn(move || {
+            let lines = read(&path).map_err(|e| eprintln!("{}: {e}", path.display()));
+            tell(News::MeetingRead(path, lines.ok()));
+        });
+    }
+
+    pub(super) fn meeting_read(&self, path: PathBuf, lines: Option<Vec<Line>>) {
+        let is_live = self.meetings.live.borrow().as_ref().is_some_and(|live| live.path == path);
+        if self.meetings.chosen.borrow().as_ref() != Some(&path) || is_live {
+            return; // the user has chosen another
+        }
+        let Some(lines) = lines else {
+            self.close_text();
+            return self.list_meetings();
+        };
+        self.show_text(rows(&lines).0, false, &lines);
+        let has_ended = self.meetings.ended.take().is_some_and(|ended| ended == path);
+        self.with_meetings(|window| if has_ended { window.invoke_to_end() } else { window.invoke_to_top() });
+    }
+
+    fn show_text(&self, rows: Rc<VecModel<TextRow>>, is_live: bool, lines: &[Line]) {
+        let name = self.meetings.chosen.borrow().as_deref().map(name_of).unwrap_or_default();
+        self.with_meetings(|window| {
+            window.set_rows(rows.into());
+            window.set_follows(true);
+            window.set_is_live(is_live);
+            window.set_name(name.as_str().into());
+            window.set_new_name(name.as_str().into());
+            let row = |s: crate::transcripts::Speaker| SpeakerRow { name: s.name.into(), said: s.said.into(), new_name: "".into() };
+            window.set_speakers(ModelRc::new(VecModel::from_iter(speakers(lines).into_iter().map(row))));
+            if !window.get_has_text() {
+                window.set_has_text(true);
+                widen(window);
+            }
+        });
+    }
+
+    fn close_text(&self) {
+        *self.meetings.chosen.borrow_mut() = None;
+        self.with_meetings(|window| {
+            window.set_has_text(false);
+            window.set_is_live(false);
+        });
+        self.render_list();
+    }
+
+    /// What the meeting reports. The controller hears it too.
+    pub(super) fn meeting_goes_on(&self, progress: &Progress) {
+        let mut live = self.meetings.live.borrow_mut();
+        match (progress, &mut *live) {
+            (Progress::Began(path, lines), _) => {
+                let (rows, last) = rows(lines);
+                *live = Some(Live { path: path.clone(), rows, last, hearing: 0 });
+                drop(live);
+                self.open_meetings();
+                self.choose_meeting(path.clone());
+            }
+            (Progress::Wrote(line), Some(live)) => live.add(line),
+            (Progress::Hearing(lines), Some(live)) => live.hear(lines),
+            (Progress::Renamed(Ok(path)), Some(live)) => {
+                let from = std::mem::replace(&mut live.path, path.clone());
+                self.meeting_has_name(&from, path);
+            }
+            (Progress::Renamed(Err(problem)), _) => self.with_meetings(|w| w.set_message(problem.as_str().into())),
+            (Progress::Ended(end), Some(_)) => {
+                let path = live.take().unwrap().path;
+                drop(live);
+                self.list_meetings();
+                let is_chosen = self.meetings.chosen.borrow().as_ref() == Some(&path);
+                // Of a new one without a word, there is nothing left
+                if is_chosen && path.exists() {
+                    *self.meetings.ended.borrow_mut() = Some(path.clone());
+                    self.choose_meeting(path);
+                } else if is_chosen {
+                    self.close_text();
+                }
+                if is_chosen && let End::Silent = end {
+                    self.with_meetings(|w| w.set_message("Nobody spoke, so nothing was added.".into()));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn rename_meeting(&self, name: &str) {
+        let Some(path) = self.meetings.chosen.borrow().clone() else { return };
+        if self.meetings.live.borrow().as_ref().is_some_and(|live| live.path == path) {
+            // Only the one who writes the file can do it now
+            if let Some(meeting) = &self.controller.borrow().devices.meeting {
+                meeting.rename(name);
+            }
+            return;
+        }
+        match rename(&path, name) {
+            Ok(new) => self.meeting_has_name(&path, &new),
+            Err(problem) => self.with_meetings(|w| w.set_message(problem.into())),
+        }
+    }
+
+    fn meeting_has_name(&self, from: &Path, path: &Path) {
+        self.controller.borrow_mut().meeting_renamed(from, path);
+        self.meetings.all.borrow_mut().iter_mut().filter(|m| m.path == from).for_each(|m| (m.path, m.name) = (path.into(), name_of(path)));
+        if self.meetings.chosen.borrow().as_deref() == Some(from) {
+            *self.meetings.chosen.borrow_mut() = Some(path.into());
+            self.with_meetings(|window| {
+                window.set_name(name_of(path).into());
+                window.set_new_name(name_of(path).into());
+                window.set_message("".into());
+            });
+        }
+        self.list_meetings();
+    }
+
+    fn save_names(&self) {
+        let Some(path) = self.meetings.chosen.borrow().clone() else { return };
+        let mut names = vec![];
+        self.with_meetings(|window| {
+            for row in window.get_speakers().iter() {
+                // A colon ends the name in the text
+                let new = row.new_name.replace(':', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+                if !new.is_empty() && new != row.name.as_str() {
+                    names.push((row.name.to_string(), new));
+                }
+            }
+        });
+        if names.is_empty() {
+            return self.with_meetings(|w| w.set_message("Write a name first".into()));
+        }
+        match name_speakers(&path, &names) {
+            Ok(()) => {
+                self.choose_meeting(path);
+                self.list_meetings();
+                self.with_meetings(|w| w.set_message("The names are in the text".into()));
+            }
+            Err(e) => {
+                eprintln!("{}: {e}", path.display());
+                self.with_meetings(|w| w.set_message("Couldn't change the file. Is it open in another app, or gone?".into()));
+            }
+        }
+    }
+
+    pub(super) fn exported(&self, path: &Path, result: Result<PathBuf, String>) {
+        let message = match result {
+            Ok(to) => {
+                if let Some(folder) = to.parent() {
+                    platform::open_file(folder);
+                }
+                format!("Exported as {}, next to the text", to.file_name().unwrap_or_default().to_string_lossy())
+            }
+            Err(e) => {
+                eprintln!("{}: {e}", path.display());
+                "Couldn't export it. Check the free space on your disk, and that apps may write in your Documents folder.".into()
+            }
+        };
+        if self.meetings.chosen.borrow().as_deref() == Some(path) {
+            self.with_meetings(|w| w.set_message(message.into()));
+        }
+    }
+}
+
+/// Makes room for the text, and keeps the window on the screen.
+fn widen(window: &MeetingsWindow) {
+    let weak = window.as_weak();
+    // The first time, the window is only made once we return
+    Timer::single_shot(Duration::from_millis(if window.window().is_visible() { 0 } else { 40 }), move || {
+        let Some(window) = weak.upgrade() else { return };
+        let window = window.window();
+        let (scale, size, at) = (window.scale_factor(), window.size(), window.position());
+        let area = window.with_winit_window(|w| platform::work_area(w, at.x, at.y)).flatten();
+        // On a Mac the desktop is measured in points, and there the system keeps windows on the screen
+        let area = area.filter(|_| !platform::DESKTOP_IN_POINTS);
+        let widest = area.as_ref().map_or(u32::MAX, |a| (a.right - a.left).max(0) as u32);
+        let width = size.width.max((WIDE * scale) as u32).min(widest);
+        window.set_size(slint::PhysicalSize::new(width, size.height));
+        if let Some(area) = area {
+            let x = at.x.min(area.right - width as i32).max(area.left);
+            if x != at.x {
+                window.set_position(slint::PhysicalPosition::new(x, at.y));
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(name: &str, text: &str) -> Line {
+        Line { time: "10:00:00".into(), name: name.into(), text: text.into() }
+    }
+
+    #[test]
+    fn what_is_heard_stays_below_what_is_written() {
+        let heading = Line { text: "Meeting on 2026-03-09 at 10:00, in English".into(), ..Line::default() };
+        let (rows, last) = rows(&[heading]);
+        let mut live = Live { path: PathBuf::new(), rows, last, hearing: 0 };
+        let seen = |live: &Live| live.rows.iter().map(|r| format!("{}{}:{}", if r.hearing { "~" } else { "" }, r.name, r.text)).skip(1).collect::<Vec<_>>();
+        live.hear(&[line("Me", "Shall"), line("Others", "Hm")]);
+        assert_eq!(seen(&live), ["~Me:Shall", "~Others:Hm"]);
+        live.hear(&[line("Me", "Shall we")]);
+        live.add(&line("Me", "Shall we start?"));
+        assert_eq!(seen(&live), ["Me:Shall we start?", "~Me:Shall we"]);
+        live.hear(&[line("Me", "Good"), line("Others", "Yes")]);
+        assert_eq!(seen(&live), ["Me:Shall we start?", "~:Good", "~Others:Yes"], "who goes on is not named again");
+        live.hear(&[]);
+        live.add(&line("Speaker 1", "Yes."));
+        assert_eq!(seen(&live), ["Me:Shall we start?", "Speaker 1:Yes."]);
+        assert!(live.rows.row_data(0).unwrap().heading);
+    }
+
+    #[test]
+    fn knows_the_direction_of_a_text() {
+        for (text, expected) in [("سلام", true), ("12: «سلام» OK", true), ("שלום", true), ("Hello سلام", false), ("123", false), ("你好", false)]
+        {
+            assert_eq!(is_right_to_left(text), expected, "{text}");
+        }
+    }
+}

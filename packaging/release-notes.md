@@ -4,9 +4,11 @@ Hold a shortcut, talk, and your words are typed where your cursor is. This is a 
 
 CHANGES
 
-**Write a meeting (Windows only for now).** Choose **Start meeting** in the settings or in the menu of the icon by the clock. Say It Down listens to your microphone and to what the speakers play, and writes a text file in your Documents folder, with who says what.
+**Write a meeting (Windows only for now).** Open **Meetings** in the settings or in the menu of the icon by the clock. Say It Down listens to your microphone and to what the speakers play, shows the text live, and writes it into a file in your Documents folder, with who says what.
 
-- The meeting has a language of its own, which you choose in the settings.
+- Begin a new meeting, or continue an earlier one. All of them are in a list, and you can name them and export them as Markdown.
+- If the app stops in the middle, the text is not lost.
+- The meeting has a language of its own.
 - The other speakers are told apart by their voices, and you can give them their names afterwards. They are a guess, so check who said what if it matters.
 - Everything is recognised on your computer, and the sound is not saved.
 - Tell the others first: in many places you need their permission.

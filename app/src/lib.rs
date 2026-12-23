@@ -8,6 +8,7 @@ pub mod platform;
 pub mod settings;
 pub mod speakers;
 pub mod speech;
+pub mod transcripts;
 pub mod typist;
 pub mod ui;
 pub mod voiceprint;

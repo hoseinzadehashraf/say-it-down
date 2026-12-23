@@ -2,11 +2,12 @@
 
 use crate::audio::{Microphone, Sound, Source, loudness};
 use crate::controller::{Blocked, Controller, Devices, Icon, Shortcut, View};
-use crate::meeting::{Meeting, Plan, Progress, Speaker, rename};
+use crate::meeting::{End, Meeting, Plan, Progress};
 use crate::models::{HuggingFace, ModelStore, Problem, Updated, VOICE_DETECTOR, VOICE_PRINTS, voice_prints};
 use crate::platform::{self, Area, Press};
 use crate::settings::{Folder, Place, Settings};
 use crate::speech::{Dictation, Heard, load_model};
+use crate::transcripts::{Line, Saved, recover};
 use crate::typist::Typist;
 use crate::voiceprint::VoicePrinter;
 use crate::voices::{self, Language, Voice};
@@ -20,14 +21,25 @@ use std::time::{Duration, Instant};
 
 slint::include_modules!();
 
+/// Calls a method of the app from a callback of a window.
+macro_rules! forward {
+    ($component:expr, $on:ident, |$app:ident $(, $argument:ident)*| $body:expr) => {
+        $component.$on(move |$($argument),*| {
+            if let Some($app) = APP.with_borrow(Clone::clone) { $body }
+        })
+    };
+}
+
+mod meetings;
+
+use meetings::Meetings;
+
 const TICK: Duration = Duration::from_millis(150);
 /// With push to talk, moving the mouse this soon after pressing drags the button; later, the user is talking.
 const DRAG_WITHIN: Duration = Duration::from_millis(250);
 /// In logical pixels.
 const ROUND: f32 = 56.0;
 const EDGE_GAP: f32 = 12.0;
-/// The first in the list of languages for a meeting.
-const AS_KEYBOARD: &str = "Same as the keyboard";
 /// How long quitting waits for the last words of a meeting.
 const LAST_WORDS: Duration = Duration::from_secs(5);
 
@@ -40,7 +52,12 @@ enum News {
     Progress(&'static str, u64, u64),
     Downloaded(Voice, Result<(), Problem>),
     VoicePrintsDownloaded(Result<(), Problem>),
-    ShowMeeting(PathBuf, Vec<Speaker>),
+    ShowMeeting(PathBuf),
+    /// All that are in the folder.
+    Meetings(Vec<Saved>),
+    /// The text of one, if it could be read.
+    MeetingRead(PathBuf, Option<Vec<Line>>),
+    Exported(PathBuf, Result<PathBuf, String>),
     UpdatesChecked(bool, Result<Updated, Problem>),
     Press(Press),
 }
@@ -78,6 +95,8 @@ struct Machine {
     /// Of `Side::BOTH`.
     meeting_sources: [Source; 2],
     meeting_folder: PathBuf,
+    /// What is not in its text yet.
+    meeting_draft: PathBuf,
 }
 
 impl Devices for Machine {
@@ -136,10 +155,11 @@ impl Devices for Machine {
     fn blocked(&self) -> Option<Blocked> {
         self.typist.blocked()
     }
-    fn start_meeting(&mut self, voice: Voice) {
+    fn start_meeting(&mut self, voice: Voice, onto: Option<PathBuf>) {
         let (model, detector) = (self.store.path_of(voice.file), self.store.path_of(VOICE_DETECTOR));
         let voices = self.has_voice_prints().then(|| self.store.path_of(VOICE_PRINTS));
-        let plan = Plan { sources: self.meeting_sources.clone(), voice, model, detector, voices, folder: self.meeting_folder.clone() };
+        let (sources, folder, draft) = (self.meeting_sources.clone(), self.meeting_folder.clone(), self.meeting_draft.clone());
+        let plan = Plan { sources, voice, model, detector, voices, folder, onto, draft };
         self.meeting = Some(Meeting::start(plan, |progress| tell(News::Meeting(progress))));
     }
     fn stop_meeting(&mut self) {
@@ -147,8 +167,8 @@ impl Devices for Machine {
             meeting.stop();
         }
     }
-    fn show_meeting(&mut self, path: &Path, speakers: &[Speaker]) {
-        tell(News::ShowMeeting(path.into(), speakers.into()));
+    fn show_meeting(&mut self, path: &Path) {
+        tell(News::ShowMeeting(path.into()));
     }
     fn open_microphone_settings(&mut self) {
         platform::open_microphone_settings();
@@ -180,8 +200,7 @@ struct App {
     tray: Option<Tray>,
     settings_window: RefCell<Option<SettingsWindow>>,
     has_meetings: bool,
-    /// With the text it is about.
-    meeting_window: RefCell<Option<(MeetingWindow, PathBuf)>>,
+    meetings: Meetings,
     folder: Folder,
     settings: RefCell<Settings>,
     startup: platform::Startup,
@@ -250,8 +269,10 @@ pub fn run(test: Option<Test>) -> Result<(), slint::PlatformError> {
         Sound::Stopped(problem) => tell(News::MicrophoneStopped(problem)),
     });
     let typist = Typist::new(move || platform::Keyboard::new(only_into));
-    let machine =
-        Machine { microphone, dictation, typist, store, meeting: None, meeting_sources: [source, others], meeting_folder: documents.join("Say It Down") };
+    let (meeting_folder, meeting_draft) = (documents.join("Say It Down"), folder.0.join("meeting.json"));
+    // If the app was gone in the middle of a meeting
+    let recovered = recover(&meeting_draft);
+    let machine = Machine { microphone, dictation, typist, store, meeting: None, meeting_sources: [source, others], meeting_folder, meeting_draft };
     let shortcut = Shortcut { keys: platform::SHORTCUT, works: None };
 
     let button = FloatingButton::new()?;
@@ -263,7 +284,7 @@ pub fn run(test: Option<Test>) -> Result<(), slint::PlatformError> {
         tray: Tray::new().inspect_err(|e| eprintln!("tray: {e}")).ok(),
         settings_window: RefCell::new(None),
         has_meetings,
-        meeting_window: RefCell::new(None),
+        meetings: Meetings::default(),
         folder,
         settings: RefCell::new(settings),
         startup,
@@ -285,6 +306,9 @@ pub fn run(test: Option<Test>) -> Result<(), slint::PlatformError> {
     APP.set(Some(app.clone()));
     app.use_meeting_language();
     app.connect();
+    if let Some(path) = recovered {
+        app.controller.borrow_mut().meeting_recovered(path);
+    }
     app.render();
     app.button.show()?;
     if let Some(tray) = &app.tray
@@ -302,15 +326,6 @@ pub fn run(test: Option<Test>) -> Result<(), slint::PlatformError> {
         meeting.finish(LAST_WORDS);
     }
     result
-}
-
-/// Calls a method of the app from a callback of a window.
-macro_rules! forward {
-    ($component:expr, $on:ident, |$app:ident $(, $argument:ident)*| $body:expr) => {
-        $component.$on(move |$($argument),*| {
-            if let Some($app) = APP.with_borrow(Clone::clone) { $body }
-        })
-    };
 }
 
 impl App {
@@ -340,7 +355,8 @@ impl App {
             forward!(tray, on_icon_clicked, |app| app.open_settings());
             forward!(tray, on_settings_clicked, |app| app.open_settings());
             tray.set_has_meetings(self.has_meetings);
-            forward!(tray, on_meeting_clicked, |app| app.control(|c| c.start_or_stop_meeting()));
+            forward!(tray, on_meetings_clicked, |app| app.open_meetings());
+            forward!(tray, on_stop_clicked, |app| app.control(|c| c.stop_meeting()));
             forward!(tray, on_update_clicked, |app| app.control(|c| c.check_updates()));
             forward!(tray, on_quit_clicked, |_app| quit());
         }
@@ -370,13 +386,23 @@ impl App {
             }
             return;
         }
-        if let News::ShowMeeting(path, speakers) = news {
-            return self.open_meeting(path, &speakers);
+        match news {
+            News::ShowMeeting(path) => {
+                self.open_meetings();
+                return self.choose_meeting(path);
+            }
+            News::Meetings(all) => return self.meetings_listed(all),
+            News::MeetingRead(path, lines) => return self.meeting_read(path, lines),
+            News::Exported(path, result) => return self.exported(&path, result),
+            News::Meeting(progress) => {
+                self.meeting_goes_on(&progress);
+                return self.control(|c| c.meeting_goes_on(progress));
+            }
+            _ => {}
         }
         self.control(|c| match news {
-            News::Level(_) | News::ShowMeeting(..) => {}
+            News::Level(_) | News::ShowMeeting(_) | News::Meetings(_) | News::MeetingRead(..) | News::Exported(..) | News::Meeting(_) => {}
             News::VoicePrintsDownloaded(result) => c.voice_prints_downloaded(result),
-            News::Meeting(progress) => c.meeting_goes_on(progress),
             News::MicrophoneStopped(problem) => c.microphone_stopped(problem),
             News::Heard(heard) => c.heard(heard),
             News::Progress(file, done, total) => c.download_progress(file, done, total),
@@ -432,10 +458,8 @@ impl App {
             };
             tray.set_hint(format!("Say It Down: {hint}").into());
         }
-        if let Some(window) = &*self.settings_window.borrow() {
-            window.set_in_meeting(controller.is_in_meeting());
-            window.set_has_last_meeting(controller.has_last_meeting());
-        }
+        drop(controller);
+        self.render_meetings();
     }
 
     // The mouse on the button ------------------------------------------------------------------------------------------
@@ -592,20 +616,7 @@ impl App {
             window.set_system(platform::SYSTEM.into());
             window.set_version(env!("CARGO_PKG_VERSION").into());
             window.set_has_meetings(self.has_meetings);
-            forward!(window, on_meeting_clicked, |app| app.control(|c| c.start_or_stop_meeting()));
-            forward!(window, on_last_meeting_clicked, |app| app.control(|c| c.show_last_meeting()));
-            let languages = voices::all().into_iter().map(|(_, name)| name.into());
-            window.set_meeting_languages(ModelRc::new(VecModel::from_iter([AS_KEYBOARD.into()].into_iter().chain(languages))));
-            window.on_find_language(|query| {
-                let keyboard = AS_KEYBOARD.to_lowercase().contains(&query.trim().to_lowercase()).then_some(0);
-                let found = voices::find(&query).into_iter().map(|i| i as i32 + 1);
-                ModelRc::new(VecModel::from_iter(keyboard.into_iter().chain(found)))
-            });
-            forward!(window, on_meeting_language_changed, |app, index| {
-                let language = usize::try_from(index - 1).ok().and_then(|i| voices::all().get(i).map(|l| l.0.to_string()));
-                app.change_settings(|s| s.meeting_language = language);
-                app.use_meeting_language();
-            });
+            forward!(window, on_meetings_clicked, |app| app.open_meetings());
             forward!(window, on_push_to_talk_changed, |app, on| {
                 app.change_settings(|s| s.push_to_talk = on);
                 app.control(|c| c.set_push_to_talk(on));
@@ -623,10 +634,6 @@ impl App {
         let window = window.as_ref().unwrap();
         window.set_push_to_talk(self.settings.borrow().push_to_talk);
         window.set_start_at_login(self.startup.is_on());
-        window.set_in_meeting(self.controller.borrow().is_in_meeting());
-        window.set_has_last_meeting(self.controller.borrow().has_last_meeting());
-        let chosen = self.settings.borrow().meeting_language.clone();
-        window.set_meeting_language(voices::all().iter().position(|l| Some(l.0) == chosen.as_deref()).map_or(0, |i| i as i32 + 1));
         window.global::<Theme>().set_animated(platform::is_animated());
         if let Err(e) = window.show() {
             eprintln!("settings: {e}");
@@ -637,72 +644,6 @@ impl App {
     fn use_meeting_language(&self) {
         let language = self.settings.borrow().meeting_language.as_ref().map(|tag| Language::new(tag, "")).filter(|l| l.voice().is_some());
         self.controller.borrow_mut().set_meeting_language(language);
-    }
-
-    // The last meeting ---------------------------------------------------------------------------------------------------
-
-    fn open_meeting(&self, path: PathBuf, speakers: &[Speaker]) {
-        if self.meeting_window.borrow().is_none() {
-            let window = match MeetingWindow::new() {
-                Ok(window) => window,
-                Err(e) => return eprintln!("meeting: {e}"),
-            };
-            forward!(window, on_save_clicked, |app| app.save_names());
-            forward!(window, on_open_clicked, |app| {
-                if let Some((_, path)) = &*app.meeting_window.borrow() {
-                    platform::open_file(path);
-                }
-            });
-            forward!(window, on_closed, |app| {
-                if let Some((window, _)) = &*app.meeting_window.borrow() {
-                    let _ = window.hide();
-                }
-            });
-            *self.meeting_window.borrow_mut() = Some((window, PathBuf::new()));
-        }
-        let mut shown = self.meeting_window.borrow_mut();
-        let (window, of) = shown.as_mut().unwrap();
-        *of = path;
-        window.set_file(of.file_name().unwrap_or_default().to_string_lossy().as_ref().into());
-        window.set_speakers(rows(speakers));
-        window.set_message("".into());
-        window.global::<Theme>().set_animated(platform::is_animated());
-        if let Err(e) = window.show() {
-            eprintln!("meeting: {e}");
-        }
-        bring_to_front(window);
-    }
-
-    fn save_names(&self) {
-        let shown = self.meeting_window.borrow();
-        let Some((window, path)) = &*shown else { return };
-        let mut names = vec![];
-        let mut speakers: Vec<Speaker> = vec![];
-        for row in window.get_speakers().iter() {
-            // A colon ends the name in the text
-            let new = row.new_name.replace(':', " ").split_whitespace().collect::<Vec<_>>().join(" ");
-            let new = if new.is_empty() { row.name.to_string() } else { new };
-            if new != row.name.as_str() {
-                names.push((row.name.to_string(), new.clone()));
-            }
-            if !speakers.iter().any(|s| s.name == new) {
-                speakers.push(Speaker { name: new, said: row.said.to_string() });
-            }
-        }
-        if names.is_empty() {
-            return window.set_message("Write a name first".into());
-        }
-        match rename(path, &names) {
-            Ok(()) => {
-                window.set_speakers(rows(&speakers));
-                window.set_message("The names are in the text".into());
-                self.controller.borrow_mut().meeting_renamed(speakers);
-            }
-            Err(e) => {
-                eprintln!("{}: {e}", path.display());
-                window.set_message("Couldn't change the file. Is it open in another app, or gone?".into());
-            }
-        }
     }
 
     fn close_settings(&self) {
@@ -716,11 +657,6 @@ impl App {
         change(&mut settings);
         self.folder.save_settings(&settings);
     }
-}
-
-fn rows(speakers: &[Speaker]) -> ModelRc<SpeakerRow> {
-    let row = |s: &Speaker| SpeakerRow { name: s.name.as_str().into(), said: s.said.as_str().into(), new_name: "".into() };
-    ModelRc::new(VecModel::from_iter(speakers.iter().map(row)))
 }
 
 fn bring_to_front(window: &(impl ComponentHandle + 'static)) {

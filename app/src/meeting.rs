@@ -6,6 +6,7 @@ use crate::models::save;
 use crate::platform::{LocalTime, local_time};
 use crate::speakers::{Live, Piece, who_said_what};
 use crate::speech::{SAMPLE_RATE, append, load_model, start_session};
+use crate::transcripts::{Draft, Line, heading, parse, recover, rename};
 use crate::voiceprint::VoicePrinter;
 use crate::voices::Voice;
 use std::collections::VecDeque;
@@ -40,29 +41,28 @@ impl Side {
 /// How a meeting ended.
 #[derive(Clone, Debug, PartialEq)]
 pub enum End {
-    Saved(PathBuf, Vec<Speaker>),
-    /// Nobody spoke, so there is no file.
+    Saved(PathBuf),
+    /// Something went wrong in the app, but the text until then is in the file.
+    Broken(PathBuf),
+    /// Nobody spoke, so there is no file, or no more in it than before.
     Silent,
     /// The speech model could not be used.
     Damaged(String),
     Disk(String),
 }
 
-/// Someone in the text of a meeting.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Speaker {
-    /// As in the text, such as "Speaker 1".
-    pub name: String,
-    /// Something they said, to recognise them by.
-    pub said: String,
-}
-
 /// What a meeting reports, from its own threads.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Progress {
     Level(f32),
-    /// A line went into the file, here without its time.
-    Wrote(String),
+    /// Comes first: the file, and what it has already.
+    Began(PathBuf, Vec<Line>),
+    /// A line went into the file.
+    Wrote(Line),
+    /// What is being said, and may still change. It replaces the previous.
+    Hearing(Vec<Line>),
+    /// The file has another name, as the user wanted, or why not.
+    Renamed(Result<PathBuf, String>),
     /// Whether this side can be heard. A device that fails is tried again until the end.
     Hears(Side, bool),
     /// Whether everything so far is in the file. If not, it is tried again.
@@ -81,12 +81,18 @@ pub struct Plan {
     pub voices: Option<PathBuf>,
     /// Where the text file goes.
     pub folder: PathBuf,
+    /// The text of an earlier meeting, to go on in it.
+    pub onto: Option<PathBuf>,
+    /// Keeps what is not in the text yet: see `recover`.
+    pub draft: PathBuf,
 }
 
 /// A meeting being written. It ends when it is stopped or dropped.
 pub struct Meeting {
     /// The listening threads notice when these are gone.
     ears: Vec<Sender<()>>,
+    /// New names for the file. Apart from the sound, as a slow computer can be behind with that.
+    names: Sender<String>,
     writer: JoinHandle<()>,
 }
 
@@ -103,6 +109,7 @@ impl Meeting {
         let report: Arc<dyn Fn(Progress) + Send + Sync> = Arc::new(report);
         let begin = (Instant::now(), local_time());
         let (work, queue) = channel();
+        let (names, new_names) = channel();
         let ear = |side: Side| {
             let (stop, stopped) = channel();
             let (source, work, report) = (plan.sources[side as usize].clone(), work.clone(), report.clone());
@@ -112,16 +119,22 @@ impl Meeting {
         };
         let ears = Side::BOTH.map(ear).into();
         let write = move || {
-            let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write(&plan, begin, &queue, &*report)));
-            report(Progress::Ended(written.unwrap_or_else(|_| End::Damaged("the recognition failed".into()))));
+            let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write(&plan, begin, &queue, &new_names, &*report)));
+            let broken = || recover(&plan.draft).map_or(End::Damaged("the recognition failed".into()), End::Broken);
+            report(Progress::Ended(written.unwrap_or_else(|_| broken())));
         };
         let writer = std::thread::Builder::new().name("meeting".into()).spawn(write).expect("a thread to write");
-        Meeting { ears, writer }
+        Meeting { ears, names, writer }
     }
 
     /// What was said until now is still written, and then `Progress::Ended` comes.
     pub fn stop(&mut self) {
         self.ears.clear();
+    }
+
+    /// Gives the file another name. `Progress::Renamed` answers, unless the meeting ends before.
+    pub fn rename(&self, name: &str) {
+        let _ = self.names.send(name.into());
     }
 
     /// Stops, and waits for the rest to be written, but no longer than this.
@@ -151,11 +164,12 @@ fn keep_listening(side: Side, source: &Source, work: &Sender<Work>, report: &dyn
     }
 }
 
-fn write(plan: &Plan, (begin, clock): (Instant, LocalTime), queue: &Receiver<Work>, report: &dyn Fn(Progress)) -> End {
-    let page = match Page::new(&plan.folder, clock, plan.voice.name) {
+fn write(plan: &Plan, (begin, clock): (Instant, LocalTime), queue: &Receiver<Work>, names: &Receiver<String>, report: &dyn Fn(Progress)) -> End {
+    let page = match Page::open(plan, clock) {
         Ok(page) => page,
-        Err(e) => return End::Disk(format!("{}: {e}", plan.folder.display())),
+        Err(e) => return End::Disk(format!("{}: {e}", plan.onto.as_ref().unwrap_or(&plan.folder).display())),
     };
+    report(Progress::Began(page.path.clone(), parse(&page.title)));
     let model = match model_of(plan) {
         Ok(model) => model,
         Err(reason) => return page.discard(End::Damaged(reason)),
@@ -166,6 +180,9 @@ fn write(plan: &Plan, (begin, clock): (Instant, LocalTime), queue: &Receiver<Wor
     let mut now = 0.0f64;
     loop {
         let work = queue.recv_timeout(Duration::from_millis(100));
+        for name in names.try_iter() {
+            report(Progress::Renamed(minutes.page.rename(&name)));
+        }
         match work {
             Ok(Work::Sound(side, at, samples)) => {
                 now = now.max((at - begin).as_secs_f64());
@@ -193,7 +210,7 @@ pub fn write_recordings(plan: &Plan, report: &dyn Fn(Progress)) -> Result<End, S
     };
     let sounds = [recording(Me)?, recording(Others)?];
     let model = model_of(plan)?;
-    let page = Page::new(&plan.folder, local_time(), plan.voice.name).map_err(|e| e.to_string())?;
+    let page = Page::open(plan, local_time()).map_err(|e| e.to_string())?;
     let mut minutes = Minutes::new(plan, &model, page);
     for step in 0..sounds[0].len().max(sounds[1].len()).div_ceil(STEP) {
         let now = ((step + 1) * STEP) as f64 / SAMPLE_RATE as f64;
@@ -221,6 +238,8 @@ struct Minutes<'m> {
     tracks: [Track<'m>; 2],
     transcript: Transcript,
     page: Page,
+    /// When it was last told what is being said.
+    told: f64,
 }
 
 impl<'m> Minutes<'m> {
@@ -228,8 +247,8 @@ impl<'m> Minutes<'m> {
         let printer = plan.voices.as_ref().and_then(|path| VoicePrinter::load(path).inspect_err(|e| eprintln!("voices: {e}")).ok());
         page.knows_voices = printer.is_some();
         let track =
-            |printer| Track { session: start_session(model, plan.voice.code), timeline: Timeline::default(), open: None, sound: Sound::default(), printer };
-        Minutes { tracks: [track(None), track(printer)], transcript: Transcript::default(), page }
+            |printer| Track { session: start_session(model, plan.voice.code), timeline: Timeline::default(), open: vec![], sound: Sound::default(), printer };
+        Minutes { tracks: [track(None), track(printer)], transcript: Transcript::default(), page, told: 0.0 }
     }
 
     /// Sound that ended at `now`.
@@ -244,7 +263,13 @@ impl<'m> Minutes<'m> {
             self.transcript.add(side, said);
         }
         let settled = [0, 1].map(|i| self.tracks[i].settled(now));
-        self.page.write(self.transcript.take(settled), report);
+        let wrote = self.page.write(self.transcript.take(settled), report);
+        if wrote || (now - self.told).abs() >= 0.2 {
+            self.told = now;
+            let hearing = self.transcript.hearing([0, 1].map(|i| self.tracks[i].open.as_slice()));
+            self.page.hear(hearing, report);
+        }
+        self.page.keep_draft(wrote);
     }
 
     fn finish(mut self, report: &dyn Fn(Progress)) -> End {
@@ -271,8 +296,8 @@ struct Phrase {
 struct Track<'m> {
     session: Session<'m>,
     timeline: Timeline,
-    /// When the words began that may still change.
-    open: Option<f32>,
+    /// The words that may still change, in the time of the meeting.
+    open: Vec<Word>,
     /// Only for the voices.
     sound: Sound,
     printer: Option<VoicePrinter>,
@@ -310,9 +335,9 @@ impl Track<'_> {
             match event {
                 Event::Commit(words) => {
                     said.extend(self.phrases(words));
-                    self.open = None;
+                    self.open.clear();
                 }
-                Event::Partial { open, tail } => self.open = open.first().or(tail.first()).map(|w| self.timeline.when(w.start)),
+                Event::Partial { open, tail } => self.open = open.into_iter().chain(tail).map(|word| self.timed(word)).collect(),
                 _ => {}
             }
         }
@@ -327,13 +352,14 @@ impl Track<'_> {
             let (from, to) = (first.start, last.end.max(first.start));
             let print = self.printer.as_ref().and_then(|p| p.print(self.sound.between(from, to)));
             let voice = Piece { print, seconds: to - from, start: self.timeline.when(from) };
-            let when = |mut word: Word| {
-                (word.start, word.end) = (self.timeline.when(word.start), self.timeline.when(word.end));
-                word
-            };
-            phrases.push(Phrase { words: words.into_iter().map(when).collect(), voice, goes_on: !phrases.is_empty() });
+            phrases.push(Phrase { words: words.into_iter().map(|word| self.timed(word)).collect(), voice, goes_on: !phrases.is_empty() });
         }
         phrases
+    }
+
+    fn timed(&self, mut word: Word) -> Word {
+        (word.start, word.end) = (self.timeline.when(word.start), self.timeline.when(word.end));
+        word
     }
 
     /// Everything said before this is final.
@@ -343,7 +369,7 @@ impl Track<'_> {
         /// The engine ends a sentence before this. What stays open longer is noise, and must not hold up the other side.
         const LONGEST: f32 = 30.0;
         let now = now as f32;
-        self.open.map_or(now - DELAY, |open| open.clamp(now - LONGEST, now))
+        self.open.first().map_or(now - DELAY, |open| open.start.clamp(now - LONGEST, now))
     }
 }
 
@@ -502,6 +528,21 @@ impl Transcript {
     }
 }
 
+impl Transcript {
+    /// What was said, but did not come out yet, and the words that are still `open`.
+    fn hearing(&self, open: [&[Word]; 2]) -> Vec<(Side, Vec<Word>)> {
+        let [mine, theirs] = Side::BOTH.map(|side| {
+            let waiting = self.waiting[side as usize].iter().flat_map(|phrase| &phrase.words);
+            waiting.chain(open[side as usize]).cloned().collect::<Vec<Word>>()
+        });
+        let played: Vec<Word> = self.played.iter().chain(open[Others as usize]).cloned().collect();
+        let mut hearing = vec![(Me, without_echo(mine, &played)), (Others, theirs)];
+        hearing.retain(|(_, words)| !words.is_empty());
+        hearing.sort_by(|a, b| a.1[0].start.total_cmp(&b.1[0].start));
+        hearing
+    }
+}
+
 /// Without headphones the microphone hears the speakers too. The engine does not write exactly the same for both, so this
 /// looks for runs of similar words at the same time, and keeps what I said before, after or in between.
 fn without_echo(mine: Vec<Word>, played: &[Word]) -> Vec<Word> {
@@ -593,13 +634,18 @@ struct Entry {
     joins: bool,
 }
 
-/// The text file. Every line is in it as soon as it is known, so that a crash loses little.
+/// The text file. Every line is in it as soon as it is known, and the draft has the rest, so that a crash loses nothing.
 struct Page {
     path: PathBuf,
     /// None once all is written.
     file: Option<File>,
     clock: LocalTime,
+    /// All that comes before the lines of this meeting: also those of earlier ones that it goes on.
     title: String,
+    /// The file was there before.
+    goes_on: bool,
+    /// How many numbered speakers there were before.
+    earlier: usize,
     /// All of the meeting, to put right at the end who said what.
     entries: Vec<Entry>,
     knows_voices: bool,
@@ -609,10 +655,24 @@ struct Page {
     written: usize,
     is_saved: bool,
     tried: Instant,
+    /// What is being said.
+    hearing: Vec<Line>,
+    draft: PathBuf,
+    /// The draft has everything.
+    is_kept: bool,
+    kept: Instant,
 }
 
 impl Page {
-    fn new(folder: &Path, clock: LocalTime, language: &str) -> io::Result<Page> {
+    fn open(plan: &Plan, clock: LocalTime) -> io::Result<Page> {
+        recover(&plan.draft); // of an earlier meeting, if it could not be done until now
+        match &plan.onto {
+            Some(path) => Page::go_on(path, clock, plan.voice.name, &plan.draft),
+            None => Page::new(&plan.folder, clock, plan.voice.name, &plan.draft),
+        }
+    }
+
+    fn new(folder: &Path, clock: LocalTime, language: &str, draft: &Path) -> io::Result<Page> {
         std::fs::create_dir_all(folder)?;
         let LocalTime { year, month, day, hour, minute, .. } = clock;
         let date = format!("{year}-{month:02}-{day:02}");
@@ -626,16 +686,87 @@ impl Page {
                 Err(e) => return Err(e),
             }
         };
-        let title = format!("Meeting on {date} at {hour:02}:{minute:02}, in {language}\n\n");
-        let text = title.clone().into_bytes();
-        let (entries, live) = (vec![], Live::default());
-        Ok(Page { path, file: Some(file), clock, title, entries, knows_voices: false, live, text, written: 0, is_saved: true, tried: Instant::now() })
+        Ok(Page::begin(path, file, clock, String::new(), heading(&clock, language, true), draft))
     }
 
-    fn write(&mut self, phrases: Vec<(Side, Phrase)>, report: &dyn Fn(Progress)) {
+    /// Goes on in the text of an earlier meeting.
+    fn go_on(path: &Path, clock: LocalTime, language: &str, draft: &Path) -> io::Result<Page> {
+        let before = std::fs::read_to_string(path)?;
+        let file = OpenOptions::new().append(true).open(path)?;
+        let gap = if before.ends_with('\n') { "\n" } else { "\n\n" };
+        Ok(Page::begin(path.into(), file, clock, before, gap.to_string() + &heading(&clock, language, false), draft))
+    }
+
+    /// The heading only goes into the file with the first line.
+    fn begin(path: PathBuf, file: File, clock: LocalTime, before: String, heading: String, draft: &Path) -> Page {
+        // Voices are not kept, so the speakers of this meeting get numbers of their own
+        let number = |line: Line| line.name.strip_prefix("Speaker ")?.parse::<usize>().ok();
+        let earlier = parse(&before).into_iter().filter_map(number).max().unwrap_or(0);
+        let title = format!("{before}{heading}\n\n");
+        let mut page = Page {
+            path,
+            file: Some(file),
+            clock,
+            goes_on: !before.is_empty(),
+            earlier,
+            text: title.clone().into_bytes(),
+            title,
+            entries: vec![],
+            knows_voices: false,
+            live: Live::default(),
+            written: before.len(),
+            is_saved: true,
+            tried: Instant::now(),
+            hearing: vec![],
+            draft: draft.into(),
+            is_kept: false,
+            kept: Instant::now(),
+        };
+        page.keep_draft(true);
+        page
+    }
+
+    fn rename(&mut self, name: &str) -> Result<PathBuf, String> {
+        self.path = rename(&self.path, name)?;
+        self.is_kept = false;
+        self.keep_draft(true);
+        Ok(self.path.clone())
+    }
+
+    /// What is being said, and is not final.
+    fn hear(&mut self, hearing: Vec<(Side, Vec<Word>)>, report: &dyn Fn(Progress)) {
+        let line = |(side, words): (Side, Vec<Word>)| {
+            let mut text = String::new();
+            append(&mut text, &words);
+            Line { time: self.clock.after(words[0].start as u32), name: side.name().into(), text }
+        };
+        let hearing: Vec<Line> = hearing.into_iter().map(line).collect();
+        if hearing != self.hearing {
+            self.hearing = hearing.clone();
+            self.is_kept = false;
+            report(Progress::Hearing(hearing));
+        }
+    }
+
+    /// Writes the draft if something changed, and not too often unless it must be `now`.
+    fn keep_draft(&mut self, now: bool) {
+        if self.is_kept || !now && self.kept.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        let mut text = String::from_utf8_lossy(&self.text[self.written..]).into_owned();
+        self.hearing.iter().for_each(|line| text += &format!("{line}\n"));
+        let draft = Draft { path: self.path.clone(), length: self.written as u64, text };
+        if let Err(e) = draft.save(&self.draft) {
+            eprintln!("{}: {e}", self.draft.display());
+        }
+        (self.is_kept, self.kept) = (true, Instant::now());
+    }
+
+    /// Returns whether there was anything to write.
+    fn write(&mut self, phrases: Vec<(Side, Phrase)>, report: &dyn Fn(Progress)) -> bool {
         let retry = !self.is_saved && self.tried.elapsed() > Duration::from_secs(2);
         if phrases.is_empty() && !retry {
-            return;
+            return false;
         }
         let new = self.entries.len();
         for (side, phrase) in phrases {
@@ -647,11 +778,12 @@ impl Page {
             self.entries.push(Entry { side, who, voice, text, goes_on: phrase.goes_on, joins: phrase.words[0].join });
         }
         for (start, name, text) in self.lines(new) {
-            let line = format!("{name}: {text}");
-            self.text.extend(format!("[{}] {line}\n", self.clock.after(start as u32)).into_bytes());
+            let line = Line { time: self.clock.after(start as u32), name, text };
+            self.text.extend(format!("{line}\n").into_bytes());
             report(Progress::Wrote(line));
         }
         self.tried = Instant::now();
+        self.is_kept = false;
         let result = self.flush();
         if let Err(e) = &result {
             eprintln!("{}: {e}", self.path.display());
@@ -659,6 +791,7 @@ impl Page {
         if std::mem::replace(&mut self.is_saved, result.is_ok()) != result.is_ok() {
             report(Progress::Saves(result.is_ok()));
         }
+        true
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -671,12 +804,13 @@ impl Page {
                 Err(e) => return Err(e),
             }
         }
+        let _ = file.sync_data(); // so that not even a power cut loses it
         Ok(())
     }
 
     fn name(&self, entry: &Entry) -> String {
         match (entry.side, entry.who) {
-            (Others, Some(number)) if self.knows_voices => format!("Speaker {}", number + 1),
+            (Others, Some(number)) if self.knows_voices => format!("Speaker {}", self.earlier + number + 1),
             (side, _) => side.name().to_string(),
         }
     }
@@ -704,6 +838,10 @@ impl Page {
             return self.discard(End::Silent);
         }
         if let Err(e) = self.flush() {
+            // The draft has the rest, and the next start tries again
+            self.hearing.clear();
+            self.is_kept = false;
+            self.keep_draft(true);
             return End::Disk(format!("{}: {e}", self.path.display()));
         }
         // Windows may refuse to replace an open file
@@ -711,16 +849,8 @@ impl Page {
         if self.knows_voices {
             self.correct();
         }
-        let mut speakers: Vec<Speaker> = vec![];
-        for (_, name, said) in self.lines(0) {
-            match speakers.iter_mut().find(|s| s.name == name) {
-                // Long enough to recognise them by
-                Some(speaker) if speaker.said.chars().count() < 40 && said.chars().count() > speaker.said.chars().count() => speaker.said = said,
-                Some(_) => {}
-                None => speakers.push(Speaker { name, said }),
-            }
-        }
-        End::Saved(self.path, speakers)
+        let _ = std::fs::remove_file(&self.draft);
+        End::Saved(self.path)
     }
 
     /// Now that all is said, it is clearer who said what.
@@ -732,7 +862,7 @@ impl Page {
         theirs.iter().zip(&after).for_each(|(&i, who)| self.entries[i].who = *who);
         let mut text = self.title.clone();
         for (start, name, said) in self.lines(0) {
-            text += &format!("[{}] {name}: {said}\n", self.clock.after(start as u32));
+            text += &format!("{}\n", Line { time: self.clock.after(start as u32), name, text: said });
         }
         if text.as_bytes() == self.text {
             return;
@@ -746,26 +876,15 @@ impl Page {
         }
     }
 
-    /// Removes the file, which has no lines yet.
+    /// Leaves everything as it was before the meeting, which has no lines yet.
     fn discard(self, end: End) -> End {
         drop(self.file);
-        let _ = std::fs::remove_file(&self.path);
+        if !self.goes_on {
+            let _ = std::fs::remove_file(&self.path);
+        }
+        let _ = std::fs::remove_file(&self.draft);
         end
     }
-}
-
-/// Gives people their names in the text of a meeting: pairs of the old one and the new. Two can get the same.
-pub fn rename(path: &Path, names: &[(String, String)]) -> io::Result<()> {
-    let text = std::fs::read_to_string(path)?;
-    let new = |line: &str| {
-        // "[10:02:14] Speaker 1: Hello"
-        let (time, rest) = line.split_once("] ").filter(|(time, _)| time.len() == 9 && time.starts_with('['))?;
-        let (_, name) = names.iter().find(|(old, _)| rest.strip_prefix(old.as_str()).is_some_and(|rest| rest.starts_with(": ")))?;
-        let said = rest.split_once(": ")?.1;
-        Some(format!("{time}] {name}: {said}"))
-    };
-    let lines: Vec<String> = text.split('\n').map(|line| new(line).unwrap_or_else(|| line.to_string())).collect();
-    save(path, lines.join("\n").as_bytes())
 }
 
 #[cfg(test)]
@@ -880,7 +999,8 @@ mod tests {
     }
 
     fn page(folder: &Path) -> Page {
-        Page::new(folder, LocalTime { year: 2026, month: 3, day: 9, hour: 23, minute: 59, second: 50 }, "English").unwrap()
+        Page::new(folder, LocalTime { year: 2026, month: 3, day: 9, hour: 23, minute: 59, second: 50 }, "English", &folder.join("data").join("draft.json"))
+            .unwrap()
     }
 
     #[test]
@@ -892,8 +1012,7 @@ mod tests {
         let path = folder.join("2026-03-09 23.59 meeting.txt");
         assert!(std::fs::read_to_string(&path).unwrap().ends_with("[23:59:54] Me: Shall we start?\n"), "before the end");
         first.write(vec![(Others, phrase(12.0, "سلام"))], &|_| {});
-        let speakers = [("Me", "Shall we start?"), ("Others", "سلام")].map(|(name, said)| Speaker { name: name.into(), said: said.into() });
-        assert_eq!(first.finish(), End::Saved(path.clone(), speakers.into()));
+        assert_eq!(first.finish(), End::Saved(path.clone()));
         let text = "Meeting on 2026-03-09 at 23:59, in English\n\n[23:59:54] Me: Shall we start?\n[00:00:02] Others: سلام\n";
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
 
@@ -901,7 +1020,70 @@ mod tests {
         let second = page(&folder);
         assert_eq!(second.path, folder.join("2026-03-09 23.59 meeting (2).txt"));
         assert_eq!(second.finish(), End::Silent);
-        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        assert_eq!(files(&folder), ["2026-03-09 23.59 meeting.txt"]);
+        assert_eq!(files(&folder.join("data")), [""; 0], "a meeting that ended needs no draft");
+    }
+
+    fn files(folder: &Path) -> Vec<String> {
+        let files = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap());
+        files.filter(|f| f.file_type().unwrap().is_file()).map(|f| f.file_name().into_string().unwrap()).collect()
+    }
+
+    #[test]
+    fn goes_on_in_the_text_of_an_earlier_meeting() {
+        let temporary = tempfile::tempdir().unwrap();
+        let (path, draft) = (temporary.path().join("Weekly.txt"), temporary.path().join("draft.json"));
+        let before = "Meeting on 2026-03-02 at 10:00, in Persian\n\n[10:00:01] Sara: Hi\n[10:00:02] Speaker 2: Hi";
+        std::fs::write(&path, before).unwrap();
+        let clock = LocalTime { year: 2026, month: 3, day: 9, hour: 10, minute: 0, second: 0 };
+        let begin = || Page::go_on(&path, clock, "English", &draft).unwrap();
+        assert_eq!(begin().finish(), End::Silent);
+        assert_eq!((std::fs::read_to_string(&path).unwrap().as_str(), draft.exists()), (before, false), "nobody spoke");
+
+        let mut page = begin();
+        page.knows_voices = true;
+        page.write(vec![by(0, 0.8, phrase(1.0, "Well."))], &|_| {});
+        page.write(vec![by(0, 3.0, phrase(2.0, "Hello again.")), (Me, phrase(6.0, "Hello."))], &|_| {});
+        let new = "[10:00:02] Speaker 3: Hello again.\n[10:00:06] Me: Hello.\n";
+        let text = |first: &str| format!("{before}\n\nContinued on 2026-03-09 at 10:00, in English\n\n[10:00:01] {first}: Well.\n{new}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text("Others"));
+        assert_eq!(page.finish(), End::Saved(path.clone()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text("Speaker 3"), "corrected, and the rest as it was");
+        assert!(Page::go_on(&temporary.path().join("gone.txt"), clock, "English", &draft).is_err());
+    }
+
+    /// As if the app were gone at once.
+    #[test]
+    fn a_crash_in_a_meeting_loses_no_words() {
+        let temporary = tempfile::tempdir().unwrap();
+        let mut page = page(temporary.path());
+        let draft = page.draft.clone();
+        let told = std::cell::RefCell::new(vec![]);
+        let report = |p| told.borrow_mut().push(p);
+        page.write(vec![(Me, phrase(1.0, "Shall we start?"))], &report);
+        page.hear(vec![(Others, said(2.0, "Yes, let us")), (Me, said(3.0, "Good"))], &report);
+        page.keep_draft(true);
+        let path = page.path.clone();
+        // The user renames it meanwhile
+        assert!(page.rename("").is_err());
+        assert_eq!(page.rename("Weekly").unwrap(), temporary.path().join("Weekly.txt"));
+        drop(page);
+        assert_eq!(recover(&draft), Some(temporary.path().join("Weekly.txt")));
+        let text = std::fs::read_to_string(temporary.path().join("Weekly.txt")).unwrap();
+        assert!(text.ends_with("[23:59:51] Me: Shall we start?\n[23:59:52] Others: Yes, let us\n[23:59:53] Me: Good\n"), "{text}");
+        assert!(!path.exists() && !draft.exists());
+        assert!(matches!(&told.borrow()[..], [Progress::Wrote(_), Progress::Hearing(two)] if two.len() == 2));
+    }
+
+    #[test]
+    fn tells_what_is_being_said() {
+        let mut t = Transcript::default();
+        t.add(Me, vec![phrase(1.0, "Shall we start?")]);
+        let open = [said(6.0, "Let me share my"), said(5.9, "Let me share my screen with")];
+        let hearing: Vec<(Side, usize)> = t.hearing([&open[0], &open[1]]).into_iter().map(|(side, words)| (side, words.len())).collect();
+        assert_eq!(hearing, [(Me, 3), (Others, 6)], "without what the microphone hears from the speakers");
+        assert_eq!(t.waiting[Me as usize].len(), 1, "it still comes out when it is final");
+        assert!(Transcript::default().hearing([&[], &[]]).is_empty());
     }
 
     /// Said by one of several people, as a voice print.
@@ -929,13 +1111,14 @@ mod tests {
             if edited {
                 std::fs::write(&path, "My own text").unwrap();
             }
-            let End::Saved(_, speakers) = page.finish() else { panic!() };
+            assert_eq!(page.finish(), End::Saved(path.clone()));
             let text = std::fs::read_to_string(&path).unwrap();
-            let names: Vec<&str> = speakers.iter().map(|s| s.name.as_str()).collect();
             if edited {
-                assert_eq!((text.as_str(), &names[..]), ("My own text", &["Others", "Speaker 1", "Me", "Speaker 2"][..]));
+                assert_eq!(text, "My own text");
             } else {
                 assert!(text.ends_with(&format!("[23:59:51] Speaker 1: Hello.\n{rest}")), "{text}");
+                let speakers = crate::transcripts::speakers(&parse(&text));
+                let names: Vec<&str> = speakers.iter().map(|s| s.name.as_str()).collect();
                 assert_eq!((names, speakers[0].said.as_str()), (vec!["Speaker 1", "Me", "Speaker 2"], "I am the first."));
             }
         }
@@ -958,17 +1141,6 @@ mod tests {
         assert!(sound.samples.len() <= 120 * SAMPLE_RATE as usize);
         assert_eq!(sound.between(148.0, 149.0), vec![148.0; SAMPLE_RATE as usize]);
         assert!(sound.between(1.0, 2.0).is_empty() && sound.between(200.0, 201.0).is_empty());
-    }
-
-    #[test]
-    fn people_get_their_names() {
-        let temporary = tempfile::tempdir().unwrap();
-        let path = temporary.path().join("a.txt");
-        std::fs::write(&path, "Title\n\n[10:00:00] Speaker 1: I am Speaker 2: no\n[10:00:02] Speaker 10: Hi\n[10:00:03] Speaker 2: Yes\nmy note\n").unwrap();
-        let names = [("Speaker 1", "Sara"), ("Speaker 2", "Speaker 1")].map(|(a, b)| (a.to_string(), b.to_string()));
-        rename(&path, &names).unwrap();
-        let expected = "Title\n\n[10:00:00] Sara: I am Speaker 2: no\n[10:00:02] Speaker 10: Hi\n[10:00:03] Speaker 1: Yes\nmy note\n";
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
     }
 
     #[cfg(target_os = "linux")]
@@ -1001,6 +1173,8 @@ mod tests {
             detector: nowhere(),
             voices: None,
             folder,
+            onto: None,
+            draft: temporary.path().join("draft.json"),
         };
         let run = |plan| {
             let (send, receive) = channel();

@@ -22,6 +22,8 @@ fn main() {
         detector: models.join(VOICE_DETECTOR),
         voices: Some(models.join(VOICE_PRINTS)).filter(|path| path.exists()),
         folder: folder.into(),
+        onto: None,
+        draft: PathBuf::from(folder).join("draft.json"),
     };
     let end = Duration::from_secs_f64(seconds.parse().expect("seconds"));
     let begin = Instant::now();

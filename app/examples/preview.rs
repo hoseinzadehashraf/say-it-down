@@ -1,8 +1,8 @@
-//! Draws every state of the button, the settings and the names after a meeting, light and dark, into one picture:
+//! Draws every state of the button, the settings and a meeting, light and dark, into one picture:
 //! cargo run --example preview -- preview.png
 
 use say_it_down::controller::{Icon, View};
-use say_it_down::ui::{FloatingButton, MeetingWindow, Palette, SettingsWindow, SpeakerRow, Theme, show};
+use say_it_down::ui::{FloatingButton, MeetingItem, MeetingsWindow, Palette, SettingsWindow, TextRow, Theme, show};
 use slint::language::ColorScheme;
 use slint::{ComponentHandle, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
@@ -33,9 +33,9 @@ fn views() -> Vec<View> {
         View { speech: "The meeting starts at nine tomorrow morning. Please bring the report".into(), ..recording.clone() },
         View { speech: "سلام، این یک آزمایش است".into(), right_to_left: true, label: "FA".into(), ..recording },
         View { listening: true, ..view(Icon::Stop, "EN", "Recording…", "Speak English") },
-        View { listening: true, ..view(Icon::Stop, "EN", "Writing the meeting, 12:34", "Speaker 1: Shall we start with the budget?") },
+        View { listening: true, action: "Open", ..view(Icon::Stop, "EN", "Writing, 12:34", "Speaker 1: Shall we start with the budget?") },
         View { progress: Some(0.4), action: "Cancel", ..view(Icon::Download, "FA", "Preparing the meeting", "Downloading, 24 of 61 MB") },
-        View { action: "Open", ..view(Icon::Check, "EN", "The meeting is saved", "2026-03-09 10.02 meeting.txt") },
+        View { action: "Open", ..view(Icon::Check, "EN", "The meeting is saved", "2026-03-09 10.02 meeting") },
         View { progress: Some(0.62), ..view(Icon::Download, "FA", "Persian isn't downloaded yet", "Downloading, 21 of 34 MB") },
         View { problem: true, action: "Retry", ..view(Icon::Alert, "FA", "Couldn't download Persian", "Check your internet connection") },
         View { problem: true, action: "Settings", ..view(Icon::Alert, "EN", "Can't use the microphone", "Is it connected and allowed?") },
@@ -54,15 +54,29 @@ fn main() {
     settings.set_has_meetings(true);
     settings.set_version(env!("CARGO_PKG_VERSION").into());
     settings.show().unwrap();
-    let meeting = MeetingWindow::new().unwrap();
-    let speaker = |name: &str, said: &str, new: &str| SpeakerRow { name: name.into(), said: said.into(), new_name: new.into() };
-    let speakers = [
-        speaker("Me", "Shall we start? I have three things for today.", ""),
-        speaker("Speaker 1", "Yes. Let me share my screen, so that you can all see the budget.", "Sara"),
-        speaker("Speaker 2", "I looked at the numbers of last month.", ""),
+    let meeting = MeetingsWindow::new().unwrap();
+    let item = |name: &str, detail: &str, live| MeetingItem { name: name.into(), detail: detail.into(), live };
+    let meetings = [
+        item("Budget", "2026-03-09 10:02 · Me, Speaker 1", true),
+        item("Weekly", "2026-03-06 09:00 · Me, Sara, Tom", false),
+        item("2026-03-02 14.30 meeting", "2026-03-02 14:30 · Sara, Me", false),
     ];
-    meeting.set_speakers(ModelRc::new(VecModel::from_iter(speakers)));
-    meeting.set_file("2026-03-09 10.02 meeting.txt".into());
+    meeting.set_meetings(ModelRc::new(VecModel::from_iter(meetings)));
+    meeting.set_chosen(0);
+    meeting.set_in_meeting(true);
+    meeting.set_status("Writing, 12:34".into());
+    let row = |time: &str, name: &str, text: &str| TextRow { time: time.into(), name: name.into(), text: text.into(), ..TextRow::default() };
+    let rows = [
+        TextRow { heading: true, ..row("", "", "Meeting on 2026-03-09 at 10:02, in English") },
+        row("10:02:14", "Me", "Shall we start? I have three things for today."),
+        row("10:02:19", "Speaker 1", "Yes. Let me share my screen, so that you can all see the budget."),
+        row("10:02:27", "", "Here it is."),
+        TextRow { hearing: true, ..row("10:02:31", "Me", "Thank you. The first thing is") },
+    ];
+    meeting.set_rows(ModelRc::new(VecModel::from_iter(rows)));
+    (meeting.set_name("Budget".into()), meeting.set_new_name("Budget".into()));
+    (meeting.set_has_text(true), meeting.set_is_live(true));
+    meeting.window().set_size(slint::LogicalSize::new(900.0, 440.0));
     meeting.show().unwrap();
 
     let views = views();

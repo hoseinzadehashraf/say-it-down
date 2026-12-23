@@ -8,7 +8,7 @@ say is never sent anywhere.
 
 ![Dictating into TextEdit on a Mac](docs/mac.png)
 
-On Windows it can also [write a meeting](#writing-a-meeting) into a text file, and tell who says what.
+On Windows it can also [write a meeting](#writing-a-meeting): you see the text live, with who says what.
 
 **Contents:** [Quick start](#quick-start) · [Using it](#using-it) · [Writing a meeting](#writing-a-meeting) · [Settings](#settings) · [Languages](#languages) ·
 [Install](#install) · [Privacy](#privacy) · [If something doesn't work](#if-something-doesnt-work) ·
@@ -44,9 +44,33 @@ language that has no speech model. A red dot on the icon by the clock also means
 
 ## Writing a meeting
 
-For now this is on Windows only. **Start meeting** is in the settings, and in the menu of the icon by the clock. From then
-on Say It Down writes down what your microphone hears as "Me". The people that your computer plays are told apart by their
-voices, as "Speaker 1", "Speaker 2" and so on:
+For now this is on Windows only. Open **Meetings** in the settings, or in the menu of the icon by the clock. Then start in
+one of two ways:
+
+- **New meeting** begins a new text.
+- **Continue** goes on in an earlier one: choose it in the list first. What is new comes under a line with the date.
+
+The window grows, and shows the text as it is said. Words in italics may still change:
+
+![A meeting while it is written](docs/meeting.png)
+
+What your microphone hears is "Me". The people that your computer plays are told apart by their voices, as "Speaker 1",
+"Speaker 2" and so on. Scroll back to read, and down to the end to go along again. You can close the window: the meeting
+goes on, and **Open** at the round button brings it back.
+
+**Language** is the language of the meeting. Click it and type to search, such as `german`, `deutsch` or `de`. It can be
+another one than that of your keyboard, and is remembered. The first meeting downloads a model for voices (27 MB), and the speech model of the language if you don't have
+it yet. The meeting starts by itself when they are there.
+
+**Stop meeting**, or a click on the round button, ends it. All meetings are in the list, the latest first. Choose one to
+read it, and to:
+
+- **Change its name**, above the text. At first it is the date and time. You can do this during the meeting too.
+- **Who spoke?** Give the speakers their names, and they go into the text. If one person became two speakers, give both
+  the same name.
+- **Open file** in your text editor, or **Export as Markdown** (`.md`) for notes, wikis and the like.
+
+The meetings are text files in **Documents › Say It Down**, with the same names as in the list:
 
 ```
 Meeting on 2026-03-09 at 10:02, in English
@@ -56,20 +80,12 @@ Meeting on 2026-03-09 at 10:02, in English
 [10:02:21] Speaker 2: I can see it.
 ```
 
-**Language** in the settings is the language of the meeting. Click it and type to search, such as `german`, `deutsch` or
-`de`. It can be another one than that of your keyboard, and is remembered. The first meeting downloads a model for voices (27 MB), and the speech model of the language if you don't have
-it yet. The meeting starts by itself when they are there.
+**If the app or the computer stops in the middle**, what was said is not lost. Each sentence goes to the disk as soon as it
+is known, and about once a second also the words that are still being said. The next start puts them into the text, and
+says so. **Continue** then goes on in it.
 
-Click the round button to stop, then choose **Open** to give the speakers their names:
-
-![Giving the speakers their names](docs/meeting.png)
-
-The names replace "Speaker 1" and so on in the text. If one person became two speakers, give both the same name. **Last
-meeting** in the settings opens this window again, until you quit Say It Down.
-
-The file is in **Documents › Say It Down**. Each sentence is written there soon after it is said, so little is lost if the
-computer stops. When the meeting ends, all voices are compared once more, and speakers that were wrong are corrected in
-the file, unless you have changed it meanwhile.
+When the meeting ends, all voices are compared once more, and speakers that were wrong are corrected in the file, unless
+you have changed it meanwhile.
 
 - **Tell the others first.** In many places you need their permission.
 - **Use headphones.** Without them your microphone hears the others too. Say It Down leaves out what it hears twice, but
@@ -80,6 +96,7 @@ the file, unless you have changed it meanwhile.
 - It writes in one language. What is said in another one comes out wrong.
 - It hears everything that the computer plays, such as music and videos, on the output device that is set as default in
   Windows. If your meeting app plays on another device, choose the same one in both.
+- Voices are not kept after a meeting. If you continue one, its speakers get new numbers: give them the same names.
 - You can't dictate while a meeting is being written.
 
 ## Settings
@@ -88,7 +105,7 @@ the file, unless you have changed it meanwhile.
 
 - **Push to talk**: on, it records only while you hold the shortcut or the button. Off, you start and stop it. On at first.
 - **Start with Windows** (or your Mac, or your computer): opens Say It Down when you sign in. On at first.
-- **Write a meeting**: starts and stops [writing a meeting](#writing-a-meeting), and has its language. Windows only.
+- **Meetings**: [writes meetings](#writing-a-meeting), and has the list of them. Windows only.
 - **Check for model updates**: looks for better speech models now. It also does so at each start and once a day.
 
 ## Languages
@@ -152,7 +169,8 @@ Turn "Start with…" off in the settings, choose **Quit Say It Down**, and delet
 
 - Speech is recognised on your computer. No sound and no text is sent anywhere, and no sound is ever saved to disk.
 - What you dictate is not saved either. A meeting is: its text, and only that, goes into a file in your Documents folder,
-  and stays until you delete it. If OneDrive or another app backs up that folder, it copies the file too.
+  and stays until you delete it. Until the meeting ends, its last words are also in `meeting.json` in the
+  [folder of the app](#remove-it). If OneDrive or another app backs up that folder, it copies the file too.
 - To tell the speakers of a meeting apart, their voices are compared on your computer. The sound and what is measured of the
   voices are only in memory, and are gone when the meeting ends.
 - The microphone is on only while the button says "One moment…" or "Recording…", and during a meeting. What the computer
@@ -170,6 +188,7 @@ Turn "Start with…" off in the settings, choose **Quit Say It Down**, and delet
 | "Can't hear the microphone" or "the speakers" | The meeting goes on with the other one, and this one is tried again every second. Connect a device, or choose one in the sound settings of Windows. |
 | "Can't tell voices apart this time" | The model for voices couldn't be downloaded. This meeting has "Others" for all of them, and the next one tries again. |
 | "Couldn't save the meeting" | Check the free space on your disk, and that apps may write in your Documents folder. |
+| "Your last meeting was cut off" | The app or the computer stopped during a meeting. Its text is saved: **Open** shows it, and **Continue** goes on in it. |
 | "Can't type into this app" | On Windows, the app runs as administrator. Click another app: your text waits. Or run Say It Down as administrator too. |
 | "Allow Say It Down to type" | On a Mac, turn it on under Accessibility. On Linux, approve the question of your desktop. Your text waits until you do. |
 | "Couldn't download…" | Check your internet connection and choose **Retry**. |
@@ -216,6 +235,8 @@ cargo test -p say-it-down
 | `app/src/platform/` | One file for each system: keyboard language, typing, shortcut, window, starting with the computer |
 | `app/src/speech.rs`, `audio.rs` | Recognition and the microphone |
 | `app/src/meeting.rs` | Writing a meeting into a file |
+| `app/src/transcripts.rs` | The files of meetings: the list, names, Markdown, and what a crash left |
+| `app/src/ui/meetings.rs` | The window with the meetings |
 | `app/src/voiceprint.rs`, `speakers.rs` | What a voice is like, and which phrases are of the same person |
 | `app/src/models.rs`, `voices.rs` | Downloading and updating models, and which model a keyboard language uses |
 | `app/src/typist.rs`, `settings.rs` | Typing in order, and what is remembered between runs |
@@ -234,7 +255,7 @@ cargo test -p say-it-down
 | `cargo test -p say-it-down --test mac -- --ignored` | Tries the whole app on a Mac. It takes over the mouse and the keyboard. |
 | `cargo run -p say-it-down --example microphone -- raw` | Shows what the system reports about the microphone, for two seconds. `times` measures how fast it starts, `speakers` tries to record what the speakers play, and nothing tries the app's own code. |
 | `cargo run --release -p say-it-down --example meeting -- <me.wav> <others.wav> <models> <folder> <seconds> [language]` | Writes a meeting from two recordings, in real time or, with 0 seconds, as fast as it can |
-| `cargo run -p say-it-down --example preview -- preview.png` | Draws every state of the button, the settings and the names after a meeting, as in the pictures above |
+| `cargo run -p say-it-down --example preview -- preview.png` | Draws every state of the button, the settings and a meeting, as in the pictures above |
 | `say-it-down --test-recording <file.wav> <process id> [<others.wav>]` | Uses a recording (16 kHz mono float) in place of the microphone, types only into that process, and has settings of its own. The second recording is the others in a meeting. |
 
 ### Packages
