@@ -56,8 +56,8 @@ Meeting on 2026-03-09 at 10:02, in English
 [10:02:21] Speaker 2: I can see it.
 ```
 
-**Language** in the settings is the language of the meeting. It can be another one than that of your keyboard, and is
-remembered. The first meeting downloads a model for voices (27 MB), and the speech model of the language if you don't have
+**Language** in the settings is the language of the meeting. Click it and type to search, such as `german`, `deutsch` or
+`de`. It can be another one than that of your keyboard, and is remembered. The first meeting downloads a model for voices (27 MB), and the speech model of the language if you don't have
 it yet. The meeting starts by itself when they are there.
 
 Click the round button to stop, then choose **Open** to give the speakers their names:

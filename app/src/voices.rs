@@ -88,6 +88,105 @@ pub fn all() -> Vec<(&'static str, String)> {
     all
 }
 
+/// The places in `all()` of the languages that someone looks for, by any of their names or their code.
+pub fn find(query: &str) -> Vec<usize> {
+    let words = |text: &str| -> Vec<String> {
+        text.to_lowercase().split(|c: char| c.is_whitespace() || "()-,".contains(c)).filter(|w| !w.is_empty()).map(String::from).collect()
+    };
+    let wanted = words(query);
+    let mut found = vec![];
+    for (i, (tag, name)) in all().iter().enumerate() {
+        let code = tag.split('-').next().unwrap_or_default();
+        let others = OTHER_NAMES.iter().find(|n| n.0 == *tag).map_or("", |n| n.1);
+        let known = words(&format!("{name} {code} {others}"));
+        if wanted.iter().all(|w| known.iter().any(|k| k.starts_with(w.as_str()))) {
+            let by_name = wanted.first().is_none_or(|w| name.to_lowercase().starts_with(w.as_str()));
+            found.push((!by_name, i));
+        }
+    }
+    found.sort();
+    found.into_iter().map(|(_, i)| i).collect()
+}
+
+/// What a language calls itself, and other names for it.
+const OTHER_NAMES: &[(&str, &str)] = &[
+    ("ru", "русский"),
+    ("uk", "українська"),
+    ("es", "español espanol castilian castellano"),
+    ("it", "italiano"),
+    ("pt", "português portugues brazilian"),
+    ("fr", "français francais"),
+    ("de", "deutsch"),
+    ("fa", "فارسی فارسي farsi dari"),
+    ("ar", "العربية عربي عربى"),
+    ("he", "עברית"),
+    ("ur", "اردو"),
+    ("hi", "हिन्दी हिंदी"),
+    ("mr", "मराठी"),
+    ("bn", "বাংলা bengali"),
+    ("gu", "ગુજરાતી"),
+    ("pa-Guru", "ਪੰਜਾਬੀ panjabi"),
+    ("si", "සිංහල sinhalese"),
+    ("or", "ଓଡ଼ିଆ oriya"),
+    ("as", "অসমীয়া"),
+    ("ta", "தமிழ்"),
+    ("te", "తెలుగు"),
+    ("kn", "ಕನ್ನಡ"),
+    ("ml", "മലയാളം"),
+    ("zh", "中文 简体中文 汉语 普通话 mandarin"),
+    ("zh-Hant", "中文 繁體中文 漢語 國語 mandarin taiwanese"),
+    ("zh-HK", "粵語 粤语 廣東話 广东话 yue"),
+    ("ja", "日本語 にほんご"),
+    ("ko", "한국어"),
+    ("vi", "tiếng việt viet"),
+    ("th", "ไทย ภาษาไทย"),
+    ("lo", "ລາວ ພາສາລາວ laotian"),
+    ("km", "ខ្មែរ ភាសាខ្មែរ cambodian"),
+    ("my", "မြန်မာ myanmar"),
+    ("id", "bahasa indonesia"),
+    ("ms", "bahasa melayu malaysian"),
+    ("tr", "türkçe turkce"),
+    ("az-Latn", "azərbaycan azeri"),
+    ("pl", "polski"),
+    ("cs", "čeština cestina"),
+    ("sk", "slovenčina slovencina"),
+    ("bg", "български"),
+    ("sr-Cyrl", "српски cyrillic"),
+    ("sr-Latn", "srpski"),
+    ("hr", "hrvatski"),
+    ("bs-Latn", "bosanski"),
+    ("sl", "slovenščina slovenscina slovene"),
+    ("mk", "македонски"),
+    ("nl", "nederlands flemish vlaams"),
+    ("sv", "svenska"),
+    ("nb", "norsk bokmål bokmal"),
+    ("nn", "norsk"),
+    ("da", "dansk"),
+    ("is", "íslenska islenska"),
+    ("hu", "magyar"),
+    ("fi", "suomi"),
+    ("et", "eesti"),
+    ("lt", "lietuvių lietuviu"),
+    ("lv", "latviešu latviesu"),
+    ("ro", "română romana moldovan"),
+    ("sq", "shqip"),
+    ("el", "ελληνικά ελληνικα"),
+    ("be", "беларуская belarussian"),
+    ("ka", "ქართული"),
+    ("hy", "հայերեն"),
+    ("kk", "қазақ"),
+    ("ky", "кыргыз kirghiz"),
+    ("uz-Latn", "oʻzbek o'zbek"),
+    ("uz-Cyrl", "ўзбек"),
+    ("tg", "тоҷикӣ"),
+    ("tk", "türkmen"),
+    ("tt", "татар"),
+    ("ba", "башҡорт"),
+    ("mn", "монгол"),
+    ("am", "አማርኛ"),
+    ("ku-Arab", "کوردی كوردی sorani"),
+];
+
 /// Keyboard language, model file, code in it, English name.
 #[rustfmt::skip]
 const VOICES: &[(&str, &str, &str, &str)] = &[
@@ -223,6 +322,25 @@ mod tests {
         assert!(all.iter().all(|(tag, _)| Language::new(tag, "").voice().is_some()));
         assert!(all.windows(2).all(|w| w[0].1 < w[1].1), "{all:?}");
         assert!(all.contains(&("fa", "Persian".into())) && all.contains(&("zh-Hant", "Chinese (traditional)".into())));
+    }
+
+    #[test]
+    fn finds_a_language_by_any_of_its_names() {
+        let all = all();
+        let names = |query: &str| find(query).into_iter().map(|i| all[i].1.as_str()).collect::<Vec<_>>();
+        for query in ["Persian", "pers", " FARSI ", "fa", "فارسی"] {
+            assert_eq!(names(query), ["Persian"], "{query}");
+        }
+        assert_eq!(names("chinese trad"), ["Chinese (traditional)"]);
+        assert_eq!(names("latin"), ["Serbian (Latin)"]);
+        assert_eq!(names("РУС"), ["Russian"]);
+        // Those that begin with it come before those with another name that does
+        assert_eq!(names("ma"), ["Macedonian", "Malay", "Malayalam", "Marathi", "Chinese (simplified)", "Chinese (traditional)", "Hungarian"]);
+        assert!(names("klingon").is_empty());
+        assert_eq!(find("  "), (0..all.len()).collect::<Vec<_>>());
+        for (tag, _) in OTHER_NAMES {
+            assert!(all.iter().any(|(t, _)| t == tag), "{tag}");
+        }
     }
 
     #[test]

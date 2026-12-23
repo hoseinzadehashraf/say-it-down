@@ -1,4 +1,4 @@
-import { ComboBox } from "std-widgets.slint";
+import { LineEdit, ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
 component SwitchRow inherits Rectangle {
@@ -88,6 +88,155 @@ export component PlainButton inherits Rectangle {
     }
 }
 
+// Shows the chosen language. A click opens all of them, with a field to search in.
+component LanguageField inherits Rectangle {
+    in property <[string]> languages;
+    in property <int> current;
+    in property <bool> enabled: true;
+    in property <string> name;
+    pure callback find(string) -> [int];
+    callback chosen(int);
+
+    property <string> query;
+    property <[int]> found: root.find(root.query);
+    property <int> marked; // the row that Return chooses
+    property <bool> is-open;
+    property <length> row-height: 30px;
+    property <int> rows-shown: 7;
+
+    function open() {
+        if (!root.enabled) { return; }
+        focus.focus();
+        root.query = "";
+        root.marked = root.current;
+        root.is-open = true;
+        popup.show();
+    }
+
+    function choose(row: int) {
+        if (row >= 0 && row < root.found.length) {
+            root.chosen(root.found[row]);
+            popup.close();
+        }
+    }
+
+    height: 32px;
+    border-radius: 6px;
+    border-width: focus.has-focus ? 2px : 1px;
+    border-color: focus.has-focus ? Theme.accent : Theme.track;
+    background: touch.has-hover ? Theme.disc : transparent;
+    opacity: root.enabled ? 1 : 0.5;
+    accessible-role: combobox;
+    accessible-label: root.name;
+    accessible-value: root.languages[root.current];
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-expanded: root.is-open;
+    accessible-action-default => { root.open(); }
+    accessible-action-expand => { root.open(); }
+
+    Text {
+        x: 10px;
+        width: root.width - 40px;
+        text: root.languages[root.current];
+        color: Theme.text;
+        overflow: elide;
+    }
+    Path {
+        x: root.width - 22px;
+        width: 10px;
+        height: 5px;
+        viewbox-width: 10;
+        viewbox-height: 5;
+        stroke: Theme.text-quiet;
+        stroke-width: 1.5px;
+        commands: "M 0 0 L 5 5 L 10 0";
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.open(); } }
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        // It comes back when the list closes
+        changed has-focus => { if (self.has-focus) { root.is-open = false; } }
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return || e.text == Key.DownArrow) { root.open(); return accept; }
+            return reject;
+        }
+    }
+
+    popup := PopupWindow {
+        width: root.width;
+        height: search.height + root.rows-shown * root.row-height + 18px;
+        close-policy: close-on-click-outside;
+
+        function mark(row: int) {
+            if (row < 0 || row >= root.found.length) { return; }
+            root.marked = row;
+            list.content-y = clamp(list.content-y, (root.rows-shown - 1 - row) * root.row-height, -row * root.row-height);
+        }
+
+        init => {
+            search.focus();
+            self.mark(root.marked);
+        }
+
+        Rectangle {
+            background: Theme.surface;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.track;
+            FocusScope {
+                capture-key-pressed(e) => {
+                    if (e.text == Key.DownArrow) { popup.mark(root.marked + 1); return accept; }
+                    if (e.text == Key.UpArrow) { popup.mark(root.marked - 1); return accept; }
+                    if (e.text == Key.Return) { root.choose(root.marked); return accept; }
+                    if (e.text == Key.Escape) { popup.close(); return accept; }
+                    return reject;
+                }
+                VerticalLayout {
+                    padding: 6px;
+                    spacing: 6px;
+                    search := LineEdit {
+                        height: 32px;
+                        placeholder-text: "Search";
+                        text <=> root.query;
+                        accessible-label: "Search a language";
+                        edited => { list.content-y = 0; root.marked = 0; }
+                    }
+                    Rectangle {
+                        list := ListView {
+                            for language[row] in root.found: Rectangle {
+                                height: root.row-height;
+                                border-radius: 5px;
+                                background: row == root.marked ? Theme.disc-hover : transparent;
+                                accessible-role: list-item;
+                                accessible-label: root.languages[language];
+                                accessible-item-selectable: true;
+                                accessible-item-selected: language == root.current;
+                                accessible-action-default => { root.choose(row); }
+                                Text {
+                                    x: 10px;
+                                    width: parent.width - 30px;
+                                    text: root.languages[language];
+                                    color: language == root.current ? Theme.accent : Theme.text;
+                                    font-weight: language == root.current ? 600 : 400;
+                                    overflow: elide;
+                                }
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    moved => { root.marked = row; }
+                                    clicked => { root.choose(row); }
+                                }
+                            }
+                        }
+                        if root.found.length == 0: Text { x: 10px; y: 8px; text: "No such language"; color: Theme.text-quiet; font-size: 13px; }
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component SettingsWindow inherits Window {
     in-out property <bool> push-to-talk;
     in-out property <bool> start-at-login;
@@ -99,6 +248,7 @@ export component SettingsWindow inherits Window {
     in property <bool> has-last-meeting;
     in property <[string]> meeting-languages: ["Same as the keyboard"];
     in-out property <int> meeting-language;
+    pure callback find-language(string) -> [int];
     callback meeting-language-changed(int);
     callback last-meeting-clicked();
     callback push-to-talk-changed(bool);
@@ -165,13 +315,17 @@ export component SettingsWindow inherits Window {
                     padding-bottom: 12px;
                     spacing: 10px;
                     Text { text: "Language"; color: Theme.text; font-size: 13px; vertical-alignment: center; }
-                    ComboBox {
+                    LanguageField {
                         horizontal-stretch: 1;
-                        model: root.meeting-languages;
-                        current-index <=> root.meeting-language;
+                        languages: root.meeting-languages;
+                        current: root.meeting-language;
                         enabled: !root.in-meeting;
-                        accessible-label: "Language of the meeting";
-                        selected => { root.meeting-language-changed(self.current-index); }
+                        name: "Language of the meeting";
+                        find(query) => { root.find-language(query) }
+                        chosen(language) => {
+                            root.meeting-language = language;
+                            root.meeting-language-changed(language);
+                        }
                     }
                     if root.has-last-meeting: PlainButton { text: "Last meeting"; clicked => { root.last-meeting-clicked(); } }
                 }

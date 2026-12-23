@@ -26,6 +26,8 @@ const DRAG_WITHIN: Duration = Duration::from_millis(250);
 /// In logical pixels.
 const ROUND: f32 = 56.0;
 const EDGE_GAP: f32 = 12.0;
+/// The first in the list of languages for a meeting.
+const AS_KEYBOARD: &str = "Same as the keyboard";
 /// How long quitting waits for the last words of a meeting.
 const LAST_WORDS: Duration = Duration::from_secs(5);
 
@@ -593,7 +595,12 @@ impl App {
             forward!(window, on_meeting_clicked, |app| app.control(|c| c.start_or_stop_meeting()));
             forward!(window, on_last_meeting_clicked, |app| app.control(|c| c.show_last_meeting()));
             let languages = voices::all().into_iter().map(|(_, name)| name.into());
-            window.set_meeting_languages(ModelRc::new(VecModel::from_iter(["Same as the keyboard".into()].into_iter().chain(languages))));
+            window.set_meeting_languages(ModelRc::new(VecModel::from_iter([AS_KEYBOARD.into()].into_iter().chain(languages))));
+            window.on_find_language(|query| {
+                let keyboard = AS_KEYBOARD.to_lowercase().contains(&query.trim().to_lowercase()).then_some(0);
+                let found = voices::find(&query).into_iter().map(|i| i as i32 + 1);
+                ModelRc::new(VecModel::from_iter(keyboard.into_iter().chain(found)))
+            });
             forward!(window, on_meeting_language_changed, |app, index| {
                 let language = usize::try_from(index - 1).ok().and_then(|i| voices::all().get(i).map(|l| l.0.to_string()));
                 app.change_settings(|s| s.meeting_language = language);
