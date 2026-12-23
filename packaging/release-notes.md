@@ -1,5 +1,14 @@
 Hold a shortcut, talk, and your words are typed where your cursor is. This is a beta: please report what doesn't work.
 
+**New in 0.2.0: write a meeting (Windows only for now).** Choose **Start meeting** in the settings or in the menu of the icon by the clock. Say It Down listens to your microphone and to what the speakers play, and writes a text file in your Documents folder, with who says what.
+
+- The meeting has a language of its own, which you choose in the settings.
+- The other speakers are told apart by their voices, and you can give them their names afterwards. They are a guess, so check who said what if it matters.
+- Everything is recognised on your computer, and the sound is not saved.
+- Tell the others first: in many places you need their permission.
+
+This was tested with recordings, not yet in a real call. [More about meetings](https://github.com/hoseinzadehashraf/say-it-down#writing-a-meeting)
+
 | System | File |
 |---|---|
 | Windows 10 and 11 | `say-it-down.exe` |
