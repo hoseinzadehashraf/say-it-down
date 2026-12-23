@@ -1,14 +1,19 @@
 import { Theme } from "theme.slint";
 import { FloatingButton, Symbol } from "button.slint";
 import { SettingsWindow } from "settings.slint";
+import { MeetingWindow, SpeakerRow } from "meeting.slint";
+import { Palette } from "std-widgets.slint";
 
 // The icon in the tray, menu bar or notification area. A red dot on it shows that we are recording.
 export component Tray inherits SystemTrayIcon {
     in property <bool> recording;
     in property <string> hint: "Say It Down";
     in property <string> name: "Say It Down"; // a Mac writes it next to the icon
+    in property <bool> has-meetings;
+    in property <bool> in-meeting;
     callback icon-clicked();
     callback settings-clicked();
+    callback meeting-clicked();
     callback update-clicked();
     callback quit-clicked();
     icon: root.recording ? @image-url("tray-recording.png") : @image-url("tray.png");
@@ -16,6 +21,7 @@ export component Tray inherits SystemTrayIcon {
     title: root.name;
     clicked => { root.icon-clicked(); }
     Menu {
+        if root.has-meetings: MenuItem { title: root.in-meeting ? "Stop meeting" : "Start meeting"; activated => { root.meeting-clicked(); } }
         MenuItem { title: "Settings"; activated => { root.settings-clicked(); } }
         MenuItem { title: "Check for model updates"; activated => { root.update-clicked(); } }
         MenuSeparator {}
@@ -23,4 +29,4 @@ export component Tray inherits SystemTrayIcon {
     }
 }
 
-export { FloatingButton, Symbol, SettingsWindow, Theme }
+export { FloatingButton, Symbol, SettingsWindow, MeetingWindow, SpeakerRow, Theme, Palette }

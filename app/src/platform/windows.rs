@@ -1,4 +1,4 @@
-use super::{Area, Press};
+use super::{Area, LocalTime, Press};
 use crate::controller::Blocked;
 use crate::typist::{Keys, Sent};
 use crate::voices::Language;
@@ -22,6 +22,35 @@ pub const DESKTOP_IN_POINTS: bool = false;
 
 pub fn data_folder() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Say It Down")
+}
+
+/// The user may have moved it, such as into OneDrive.
+pub fn documents_folder() -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath};
+    unsafe {
+        let mut path = null_mut();
+        let found = SHGetKnownFolderPath(&FOLDERID_Documents, 0, null_mut(), &mut path) >= 0 && !path.is_null();
+        let folder = found.then(|| {
+            let length = (0..).take_while(|&i| *path.add(i) != 0).count();
+            PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(path, length)))
+        });
+        windows_sys::Win32::System::Com::CoTaskMemFree(path as *const _);
+        folder.unwrap_or_else(|| PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Documents"))
+    }
+}
+
+pub fn local_time() -> LocalTime {
+    let mut time = unsafe { std::mem::zeroed::<SYSTEMTIME>() };
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut time) };
+    LocalTime {
+        year: time.wYear.into(),
+        month: time.wMonth.into(),
+        day: time.wDay.into(),
+        hour: time.wHour.into(),
+        minute: time.wMinute.into(),
+        second: time.wSecond.into(),
+    }
 }
 
 /// False if the app is already running.
@@ -416,6 +445,11 @@ pub fn open_microphone_settings() {
 
 pub fn open_typing_settings() {}
 
+/// In the app that the user has for it.
+pub fn open_file(path: &Path) {
+    open(&path.display().to_string());
+}
+
 fn open(address: &str) {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     unsafe { ShellExecuteW(null_mut(), null(), wide(address).as_ptr(), null(), null(), SW_SHOWNORMAL) };
@@ -502,6 +536,12 @@ mod tests {
             k => format!("K{:02X}", k.wVk),
         });
         names.collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn finds_the_documents_folder_and_the_time() {
+        assert!(documents_folder().is_absolute());
+        assert!((1..=12).contains(&local_time().month));
     }
 
     #[test]

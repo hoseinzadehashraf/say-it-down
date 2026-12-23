@@ -11,6 +11,14 @@ use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 pub const VOICE_DETECTOR: &str = "silero_vad.onnx";
+/// Tells voices apart, for meetings.
+pub const VOICE_PRINTS: &str = "voxceleb_resnet34_LM.onnx";
+/// Always the same version, unlike the speech models: how alike two voices must be depends on it.
+const VOICE_PRINTS_FROM: &str = "Wespeaker/wespeaker-voxceleb-resnet34-LM/resolve/f0c48c298fd835726c27956a5d617bad7115627e/";
+
+pub fn voice_prints() -> HostFile {
+    HostFile { size: 26_530_309, sha256: "7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068".into() }
+}
 const HOST: &str = "https://huggingface.co/";
 const REPOSITORY: &str = "TelegramMessenger/TinyASR";
 /// A slow download may take as long as it needs, a stalled one not.
@@ -52,6 +60,8 @@ pub trait Host: Send + Sync {
     fn list(&self) -> Result<BTreeMap<String, HostFile>, Problem>;
     /// The packed file.
     fn open(&self, file: &str) -> Result<Box<dyn Read>, Problem>;
+    /// `VOICE_PRINTS`, which is not packed.
+    fn open_voice_prints(&self) -> Result<Box<dyn Read>, Problem>;
 }
 
 pub struct HuggingFace;
@@ -104,6 +114,10 @@ impl Host for HuggingFace {
 
     fn open(&self, file: &str) -> Result<Box<dyn Read>, Problem> {
         Ok(Box::new(Self::get(format!("{HOST}{REPOSITORY}/resolve/main/models/{file}.gz"))?))
+    }
+
+    fn open_voice_prints(&self) -> Result<Box<dyn Read>, Problem> {
+        Ok(Box::new(Self::get(format!("{HOST}{VOICE_PRINTS_FROM}{VOICE_PRINTS}"))?))
     }
 }
 
@@ -175,11 +189,33 @@ impl ModelStore {
         self.fetch(&needed, file, &host, progress)
     }
 
+    pub fn has_voice_prints(&self, wanted: &HostFile) -> bool {
+        self.is_present(VOICE_PRINTS) && self.manifest.lock().unwrap().installed.get(VOICE_PRINTS) == Some(&wanted.sha256)
+    }
+
+    /// Downloads the model for voices. `verify` has it loaded.
+    pub fn install_voice_prints(&self, wanted: &HostFile, verify: &dyn Fn(&Path) -> Result<(), String>, progress: &dyn Fn(u64, u64)) -> Result<(), Problem> {
+        let _turn = self.one_at_a_time.lock().unwrap();
+        if self.has_voice_prints(wanted) {
+            return Ok(());
+        }
+        fs::create_dir_all(&self.folder)?;
+        let staged = self.staged(VOICE_PRINTS);
+        let result = self.host.open_voice_prints().and_then(|from| {
+            receive(from, &staged, VOICE_PRINTS, wanted, &|done| progress(done, wanted.size))?;
+            verify(&staged).map_err(Problem::Unreadable)?;
+            replace(&staged, &self.path_of(VOICE_PRINTS))?;
+            Ok(self.change(|m| drop(m.installed.insert(VOICE_PRINTS.into(), wanted.sha256.clone())))?)
+        });
+        let _ = fs::remove_file(staged);
+        result
+    }
+
     /// Replaces every installed file that has changed on the host.
     pub fn update(&self) -> Result<Updated, Problem> {
         let _turn = self.one_at_a_time.lock().unwrap();
         let installed: Vec<String> = self.manifest.lock().unwrap().installed.keys().cloned().collect();
-        let mut files: Vec<String> = installed.into_iter().filter(|f| f != VOICE_DETECTOR && self.path_of(f).exists()).collect();
+        let mut files: Vec<String> = installed.into_iter().filter(|f| f != VOICE_DETECTOR && f != VOICE_PRINTS && self.path_of(f).exists()).collect();
         let mut result = Updated::default();
         let Some(any_model) = files.first().cloned() else { return Ok(result) };
         files.push(VOICE_DETECTOR.to_string());
@@ -257,26 +293,7 @@ impl ModelStore {
     /// Downloads, checks and unpacks one file.
     fn download(&self, file: &str, source: &HostFile, progress: &dyn Fn(u64)) -> Result<(), Problem> {
         let packed = self.folder.join(format!("{file}.new.gz"));
-        let mut from = self.host.open(file)?;
-        let mut to = File::create(&packed)?;
-        let mut hash = Sha256::new();
-        let mut buffer = vec![0; 1 << 16];
-        let mut done = 0;
-        loop {
-            let n = from.read(&mut buffer).map_err(|e| Problem::Network(e.to_string()))?;
-            if n == 0 {
-                break;
-            }
-            hash.update(&buffer[..n]);
-            to.write_all(&buffer[..n])?;
-            done += n as u64;
-            progress(done);
-        }
-        drop(to);
-        let sum: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        if !sum.eq_ignore_ascii_case(&source.sha256) {
-            return Err(Problem::Network(format!("the download of {file} was damaged")));
-        }
+        receive(self.host.open(file)?, &packed, file, source, progress)?;
         let mut unpacked = File::create(self.staged(file))?;
         io::copy(&mut flate2::read::GzDecoder::new(io::BufReader::new(File::open(&packed)?)), &mut unpacked)?;
         Ok(())
@@ -289,14 +306,40 @@ impl ModelStore {
     }
 }
 
+/// Downloads a file, and fails if it is not the one that was wanted.
+fn receive(mut from: Box<dyn Read>, to: &Path, name: &str, wanted: &HostFile, progress: &dyn Fn(u64)) -> Result<(), Problem> {
+    let mut to = File::create(to)?;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0; 1 << 16];
+    let mut done = 0;
+    loop {
+        let n = from.read(&mut buffer).map_err(|e| Problem::Network(e.to_string()))?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+        to.write_all(&buffer[..n])?;
+        done += n as u64;
+        progress(done);
+    }
+    let sum: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if !sum.eq_ignore_ascii_case(&wanted.sha256) {
+        return Err(Problem::Network(format!("the download of {name} was damaged")));
+    }
+    Ok(())
+}
+
 /// Writes a small file so that a crash leaves either the old or the new one.
 pub fn save(path: &Path, content: &[u8]) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
     let new = path.with_extension("new");
-    fs::write(&new, content)?;
-    fs::rename(new, path)
+    let result = fs::write(&new, content).and_then(|()| fs::rename(&new, path));
+    if result.is_err() {
+        let _ = fs::remove_file(new);
+    }
+    result
 }
 
 /// On Windows the old file can be open for a moment while the engine loads it.
@@ -320,6 +363,16 @@ mod tests {
     fn reaches_the_real_host() {
         let files = HuggingFace.list().unwrap();
         assert!(files.contains_key(PERSIAN) && files.contains_key(ENGLISH) && files.contains_key(VOICE_DETECTOR), "{:?}", files.keys());
+    }
+
+    #[test]
+    #[ignore = "downloads 27 MB"]
+    fn downloads_the_real_voice_prints() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(Box::new(HuggingFace), folder.path().into(), Box::new(|_, _| Ok(())));
+        let verify = |path: &Path| crate::voiceprint::VoicePrinter::load(path).map(drop);
+        store.install_voice_prints(&voice_prints(), &verify, &|_, _| {}).unwrap();
+        assert!(store.has_voice_prints(&voice_prints()));
     }
 
     const PERSIAN: &str = "fa.tzf";
@@ -361,6 +414,12 @@ mod tests {
             state.downloads.push(file.to_string());
             let text = if state.damaged { "garbage".to_string() } else { state.files[file].clone() };
             Ok(Box::new(io::Cursor::new(pack(&text))))
+        }
+
+        fn open_voice_prints(&self) -> Result<Box<dyn Read>, Problem> {
+            let mut state = self.0.lock().unwrap();
+            state.downloads.push(VOICE_PRINTS.to_string());
+            Ok(Box::new(io::Cursor::new(if state.damaged { "garbage" } else { "voices" })))
         }
     }
 
@@ -413,6 +472,30 @@ mod tests {
 
     fn install(store: &ModelStore, file: &str) -> Result<(), Problem> {
         store.install(file, &|_, _| {})
+    }
+
+    #[test]
+    fn installs_voice_prints_and_leaves_them_alone() {
+        let fixture = Fixture::new();
+        let store = fixture.store();
+        let wanted = HostFile { size: 6, sha256: Sha256::digest("voices").iter().map(|b| format!("{b:02x}")).collect() };
+        let get = |verify: &dyn Fn(&Path) -> Result<(), String>| store.install_voice_prints(&wanted, verify, &|_, _| {});
+        fixture.state.lock().unwrap().damaged = true;
+        assert!(matches!(get(&|_| Ok(())), Err(Problem::Network(_))));
+        fixture.state.lock().unwrap().damaged = false;
+        assert!(matches!(get(&|_| Err("bad".into())), Err(Problem::Unreadable(_))));
+        assert!(!store.has_voice_prints(&wanted));
+        fixture.assert_no_leftovers();
+        get(&|_| Ok(())).unwrap();
+        get(&|_| Ok(())).unwrap();
+        assert_eq!((fixture.read(VOICE_PRINTS), fixture.downloads().len()), ("voices".into(), 3));
+        assert!(store.has_voice_prints(&wanted));
+        assert_eq!(store.update().unwrap(), Updated::default(), "they are not a speech model");
+        install(&store, ENGLISH).unwrap();
+        fixture.publish(VOICE_DETECTOR, "vad 2");
+        assert_eq!(store.update().unwrap().files, [VOICE_DETECTOR]);
+        assert!(fixture.store().has_voice_prints(&wanted), "also after a new start");
+        assert!(!store.has_voice_prints(&HostFile { size: 6, sha256: "another version".into() }));
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { ComboBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
 component SwitchRow inherits Rectangle {
@@ -63,7 +64,7 @@ component SwitchRow inherits Rectangle {
     }
 }
 
-component PlainButton inherits Rectangle {
+export component PlainButton inherits Rectangle {
     in property <string> text;
     callback clicked();
     width: label.preferred-width + 26px;
@@ -93,8 +94,16 @@ export component SettingsWindow inherits Window {
     in property <string> shortcut: "Ctrl+Alt+Space";
     in property <string> system: "Windows";
     in property <string> version;
+    in property <bool> has-meetings;
+    in property <bool> in-meeting;
+    in property <bool> has-last-meeting;
+    in property <[string]> meeting-languages: ["Same as the keyboard"];
+    in-out property <int> meeting-language;
+    callback meeting-language-changed(int);
+    callback last-meeting-clicked();
     callback push-to-talk-changed(bool);
     callback start-at-login-changed(bool);
+    callback meeting-clicked();
     callback update-clicked();
     callback quit-clicked();
     callback closed();
@@ -128,6 +137,44 @@ export component SettingsWindow inherits Window {
                 explanation: "Opens Say It Down when you sign in.";
                 on <=> root.start-at-login;
                 toggled(on) => { root.start-at-login-changed(on); }
+            }
+            if root.has-meetings: VerticalLayout {
+                Rectangle { height: 9px; Rectangle { x: 12px; width: parent.width - 24px; height: 1px; background: Theme.edge; } }
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 16px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text { text: "Write a meeting"; color: Theme.text; font-size: 14px; font-weight: 600; }
+                        Text {
+                            text: "Writes who says what into a text file, in Documents › Say It Down. The sound is not kept. Tell the others first, and use headphones.";
+                            color: Theme.text-quiet;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        PlainButton { text: root.in-meeting ? "Stop meeting" : "Start meeting"; clicked => { root.meeting-clicked(); } }
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-bottom: 12px;
+                    spacing: 10px;
+                    Text { text: "Language"; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        model: root.meeting-languages;
+                        current-index <=> root.meeting-language;
+                        enabled: !root.in-meeting;
+                        accessible-label: "Language of the meeting";
+                        selected => { root.meeting-language-changed(self.current-index); }
+                    }
+                    if root.has-last-meeting: PlainButton { text: "Last meeting"; clicked => { root.last-meeting-clicked(); } }
+                }
             }
             Rectangle { height: 17px; Rectangle { x: 12px; y: 4px; width: parent.width - 24px; height: 1px; background: Theme.edge; } }
             HorizontalLayout {

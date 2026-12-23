@@ -1,10 +1,12 @@
 //! Connects the keyboard language, the models, the microphone and the typing, and decides what the button shows.
 //! Everything here runs on one thread and is told the time, so that it can be tested without a computer around it.
 
-use crate::models::{Problem, Updated};
+use crate::meeting::{End, Progress, Side, Speaker};
+use crate::models::{Problem, Updated, VOICE_PRINTS, voice_prints};
 use crate::speech::Heard;
 use crate::voices::{Language, Voice};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
@@ -12,6 +14,8 @@ const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 const BEFORE_DOWNLOAD: Duration = Duration::from_millis(900);
 /// A shorter hold is taken for a click by someone who does not know they must hold.
 const TAP: Duration = Duration::from_millis(400);
+/// How long the pill stays open when a meeting starts, or has a problem. It can last for hours.
+const MEETING_SHOWN: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Icon {
@@ -97,8 +101,33 @@ pub trait Devices {
     /// Why typed text is still waiting, if it is.
     fn blocked(&self) -> Option<Blocked>;
 
+    /// The model that tells voices apart in a meeting.
+    fn has_voice_prints(&self) -> bool;
+    /// Reports back with `download_progress` and `voice_prints_downloaded`.
+    fn download_voice_prints(&mut self);
+    /// Reports back with `meeting_goes_on`.
+    fn start_meeting(&mut self, voice: Voice);
+    /// The rest is still written, and then `Progress::Ended` comes.
+    fn stop_meeting(&mut self);
+
     fn open_microphone_settings(&mut self);
     fn open_typing_settings(&mut self);
+    /// Where the user can open the text, and give the speakers their names.
+    fn show_meeting(&mut self, path: &Path, speakers: &[Speaker]);
+}
+
+/// A meeting that is being written into a file.
+struct Meeting {
+    voice: Voice,
+    since: Duration,
+    /// Until when the pill stays open by itself.
+    shown_until: Duration,
+    ending: bool,
+    /// The last line that was written.
+    latest: String,
+    /// Of `Side::BOTH`.
+    hears: [bool; 2],
+    saves: bool,
 }
 
 /// A model being downloaded, or one whose download failed.
@@ -116,6 +145,8 @@ enum Action {
     Retry,
     MicrophoneSettings,
     TypingSettings,
+    ShowMeeting,
+    CancelMeeting,
 }
 
 /// A message that is shown for a while.
@@ -160,6 +191,14 @@ pub struct Controller<D: Devices> {
     pressed_unready: bool,
     /// The finished sentences while the shortcut is held: they can be typed only once its keys are up.
     unwritten: String,
+    /// None for that of the keyboard.
+    meeting_language: Option<Language>,
+    /// A meeting that starts once its models are downloaded.
+    awaited: Option<Voice>,
+    /// How much all of them are, also those that are there by now.
+    awaited_size: u64,
+    meeting: Option<Meeting>,
+    last_meeting: Option<(PathBuf, Vec<Speaker>)>,
     notice: Option<Notice>,
 }
 
@@ -186,6 +225,11 @@ impl<D: Devices> Controller<D> {
             holding_keys: false,
             pressed_unready: false,
             unwritten: String::new(),
+            meeting_language: None,
+            awaited: None,
+            awaited_size: 0,
+            meeting: None,
+            last_meeting: None,
             notice: None,
         };
         controller.set_language(language);
@@ -304,6 +348,10 @@ impl<D: Devices> Controller<D> {
 
     /// The user began to hold the shortcut or the round button to talk.
     pub fn hold(&mut self, with_keys: bool) {
+        if self.meeting.is_some() {
+            let view = View::new(Icon::Stop, "", "A meeting is being written", "Stop it first to dictate");
+            return self.tell(view, 4, None);
+        }
         self.holding_keys = with_keys;
         self.pressed_unready = !self.is_ready();
         if self.listening || (self.pressed_unready && !with_keys) {
@@ -316,6 +364,9 @@ impl<D: Devices> Controller<D> {
 
     /// They let go, or turned out to be dragging the button.
     pub fn let_go(&mut self, dragged: bool) {
+        if self.meeting.is_some() {
+            return;
+        }
         if self.pressed_unready && !self.holding_keys && !dragged && !self.is_ready() {
             self.try_listen(); // retries a download, or says what is wrong
         }
@@ -335,9 +386,15 @@ impl<D: Devices> Controller<D> {
         self.holding_keys = false;
     }
 
-    /// A click on the round button, or a press of the shortcut, without push to talk.
+    /// A click on the round button, or a press of the shortcut, without push to talk. In a meeting, a click in any case.
     pub fn toggle(&mut self) {
-        if self.listening { self.stop_listening() } else { self.try_listen() }
+        if self.meeting.is_some() {
+            self.stop_meeting()
+        } else if self.listening {
+            self.stop_listening()
+        } else {
+            self.try_listen()
+        }
     }
 
     fn is_ready(&self) -> bool {
@@ -348,16 +405,27 @@ impl<D: Devices> Controller<D> {
         if self.microphone_stopping {
             return;
         }
-        let Some(voice) = self.voice.clone() else { return self.show_unsupported() };
+        if let Some(voice) = self.installed_voice() {
+            self.start_listening(voice);
+        }
+    }
+
+    /// The voice, if it can be used. If not, downloads it or says what is wrong.
+    fn installed_voice(&mut self) -> Option<Voice> {
+        let Some(voice) = self.voice.clone() else {
+            self.show_unsupported();
+            return None;
+        };
         if let Some(download) = self.downloads.get(voice.file) {
             if download.can_retry {
                 self.download(voice);
             }
         } else if self.devices.is_installed(voice.file) {
-            self.start_listening(voice);
+            return Some(voice);
         } else {
             self.download_now = true;
         }
+        None
     }
 
     fn start_listening(&mut self, voice: Voice) {
@@ -418,13 +486,202 @@ impl<D: Devices> Controller<D> {
             Heard::Failed(voice, reason) => {
                 eprintln!("{}: {reason}", voice.file);
                 self.stop_listening();
-                if !self.downloads.contains_key(voice.file) {
-                    let problem = Some((format!("{} model is damaged", voice.name), "Download it again to use it"));
-                    self.downloads.insert(voice.file, Download { problem, can_retry: true, ..Download::default() });
-                    self.devices.forget_model(voice.file);
-                }
+                self.model_is_damaged(voice);
             }
         }
+    }
+
+    fn model_is_damaged(&mut self, voice: Voice) {
+        if !self.downloads.contains_key(voice.file) {
+            let problem = Some((format!("{} model is damaged", voice.name), "Download it again to use it"));
+            self.downloads.insert(voice.file, Download { problem, can_retry: true, ..Download::default() });
+            self.devices.forget_model(voice.file);
+        }
+    }
+
+    // Meetings -----------------------------------------------------------------------------------------------------
+
+    /// Until everything is written, which is a little after the stop.
+    pub fn is_in_meeting(&self) -> bool {
+        self.meeting.is_some()
+    }
+
+    /// None for that of the keyboard. A meeting that is being written keeps its own.
+    pub fn set_meeting_language(&mut self, language: Option<Language>) {
+        self.meeting_language = language;
+    }
+
+    pub fn start_or_stop_meeting(&mut self) {
+        if self.meeting.is_some() {
+            return self.stop_meeting();
+        }
+        if self.awaited.is_some() {
+            return; // it starts by itself
+        }
+        let voice = match &self.meeting_language {
+            Some(language) => language.voice(),
+            None => self.voice.clone(),
+        };
+        let Some(voice) = voice else { return self.show_unsupported() };
+        if !self.devices.is_installed(voice.file) {
+            match self.downloads.get(voice.file) {
+                Some(Download { problem: Some(problem), can_retry: false, .. }) => {
+                    let problem = problem.clone();
+                    return self.tell_of_download(&voice, problem);
+                }
+                Some(Download { problem: None, .. }) => {} // it is on its way
+                _ => self.download(voice.clone()),
+            }
+        }
+        if !self.devices.has_voice_prints() && !self.downloads.contains_key(VOICE_PRINTS) {
+            self.downloads.insert(VOICE_PRINTS, Download { total: voice_prints().size, ..Download::default() });
+            self.devices.download_voice_prints();
+        }
+        self.awaited = Some(voice);
+        self.awaited_size = 0;
+        self.start_awaited();
+    }
+
+    fn awaited_downloads(&self, voice: &Voice) -> impl Iterator<Item = &Download> {
+        [voice.file, VOICE_PRINTS].into_iter().filter_map(|file| self.downloads.get(file))
+    }
+
+    fn start_awaited(&mut self) {
+        let is_ready =
+            |voice: &Voice| self.devices.is_installed(voice.file) && !self.downloads.contains_key(voice.file) && !self.downloads.contains_key(VOICE_PRINTS);
+        if !self.awaited.as_ref().is_some_and(is_ready) {
+            return;
+        }
+        let Some(voice) = self.awaited.take() else { return };
+        self.held_since = None;
+        self.start_again = false;
+        self.stop_listening();
+        self.notice = None;
+        self.devices.start_meeting(voice.clone());
+        let shown_until = self.now + MEETING_SHOWN;
+        self.meeting = Some(Meeting { voice, since: self.now, shown_until, ending: false, latest: String::new(), hears: [true; 2], saves: true });
+        if !self.devices.has_voice_prints() {
+            let view = View::new(Icon::Alert, "", "Can't tell voices apart this time", "The download failed. All are “Others”.");
+            self.tell(view, 8, None);
+        }
+    }
+
+    /// Without them, the meeting is written all the same.
+    pub fn voice_prints_downloaded(&mut self, result: Result<(), Problem>) {
+        if let Err(problem) = result {
+            eprintln!("{VOICE_PRINTS}: {problem}");
+        }
+        self.downloads.remove(VOICE_PRINTS);
+        self.start_awaited();
+    }
+
+    fn tell_of_download(&mut self, voice: &Voice, (title, advice): (String, &'static str)) {
+        let mut view = View::new(Icon::Alert, &voice.label, title, advice);
+        view.problem = true;
+        self.tell(view, 10, None);
+    }
+
+    /// Whether there is one that `show_last_meeting` can show.
+    pub fn has_last_meeting(&self) -> bool {
+        self.last_meeting.is_some()
+    }
+
+    pub fn show_last_meeting(&mut self) {
+        if let Some((path, speakers)) = &self.last_meeting {
+            self.devices.show_meeting(path, speakers);
+        }
+    }
+
+    /// The user gave the speakers their names.
+    pub fn meeting_renamed(&mut self, speakers: Vec<Speaker>) {
+        if let Some(last) = &mut self.last_meeting {
+            last.1 = speakers;
+        }
+    }
+
+    fn stop_meeting(&mut self) {
+        if let Some(meeting) = self.meeting.as_mut().filter(|m| !m.ending) {
+            meeting.ending = true;
+            self.notice = None;
+            self.devices.stop_meeting();
+        }
+    }
+
+    pub fn meeting_goes_on(&mut self, progress: Progress) {
+        let Some(meeting) = &mut self.meeting else { return };
+        match progress {
+            Progress::Level(_) => {}
+            Progress::Wrote(line) => meeting.latest = line,
+            Progress::Hears(side, works) => {
+                meeting.hears[side as usize] = works;
+                meeting.shown_until = self.now + MEETING_SHOWN;
+            }
+            Progress::Saves(works) => {
+                meeting.saves = works;
+                meeting.shown_until = self.now + MEETING_SHOWN;
+            }
+            Progress::Ended(end) => self.meeting_ended(end),
+        }
+    }
+
+    fn meeting_ended(&mut self, end: End) {
+        let Some(meeting) = self.meeting.take() else { return };
+        if !meeting.ending {
+            self.devices.stop_meeting(); // it failed: nobody needs the sound any more
+        }
+        let label = meeting.voice.label.clone();
+        let (view, seconds, action) = match end {
+            End::Saved(path, speakers) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let mut view = View::new(Icon::Check, &label, "The meeting is saved", name);
+                view.action = "Open";
+                self.last_meeting = Some((path, speakers));
+                (view, 30, Some(Action::ShowMeeting))
+            }
+            End::Silent => (View::new(Icon::Check, &label, "Nobody spoke", "There is no text to save"), 6, None),
+            End::Damaged(reason) => {
+                eprintln!("{}: {reason}", meeting.voice.file);
+                if self.voice.as_ref().is_none_or(|v| v.file != meeting.voice.file) {
+                    // The button only shows downloads for the keyboard's language
+                    let advice = "Start the meeting again to download it";
+                    self.tell_of_download(&meeting.voice, (format!("{} model is damaged", meeting.voice.name), advice));
+                }
+                return self.model_is_damaged(meeting.voice);
+            }
+            End::Disk(reason) => {
+                eprintln!("meeting: {reason}");
+                let mut view = View::new(Icon::Alert, &label, "Couldn't save the meeting", "Check your disk and the Documents folder");
+                view.problem = true;
+                (view, 20, None)
+            }
+        };
+        self.tell(view, seconds, action);
+    }
+
+    fn meeting_view(&self, meeting: &Meeting) -> View {
+        let label = &meeting.voice.label;
+        if meeting.ending {
+            let mut view = View::new(Icon::Stop, label, "Finishing the meeting…", "");
+            (view.open, view.purpose) = (true, "Finishing the meeting");
+            return view;
+        }
+        let seconds = (self.now - meeting.since).as_secs();
+        let time = match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
+            (0, minutes, seconds) => format!("{minutes}:{seconds:02}"),
+            (hours, minutes, seconds) => format!("{hours}:{minutes:02}:{seconds:02}"),
+        };
+        let [me, others] = Side::BOTH.map(|side| meeting.hears[side as usize]);
+        let detail = match (meeting.saves, me, others) {
+            (false, _, _) => "Can't save it now. Is your disk full?",
+            (_, false, false) => "Can't hear the microphone or the speakers",
+            (_, false, true) => "Can't hear the microphone",
+            (_, true, false) => "Can't hear the speakers",
+            _ if meeting.latest.is_empty() => "Click to stop",
+            _ => &meeting.latest,
+        };
+        let mut view = View::new(Icon::Stop, label, format!("Writing the meeting, {time}"), detail);
+        (view.open, view.listening, view.purpose) = (self.now < meeting.shown_until, true, "Stop the meeting");
+        view
     }
 
     // Models -------------------------------------------------------------------------------------------------------
@@ -439,6 +696,9 @@ impl<D: Devices> Controller<D> {
         if let Some(download) = self.downloads.get_mut(file) {
             (download.done, download.total) = (done, total);
         }
+        if let Some(voice) = &self.awaited {
+            self.awaited_size = self.awaited_downloads(voice).map(|d| d.total).sum::<u64>().max(self.awaited_size);
+        }
     }
 
     pub fn downloaded(&mut self, voice: Voice, result: Result<(), Problem>) {
@@ -449,7 +709,7 @@ impl<D: Devices> Controller<D> {
                 self.devices.prepare(current);
                 self.tell(view, 5, None);
             }
-            return;
+            return self.start_awaited();
         };
         eprintln!("{}: {problem}", voice.file);
         let (title, advice, can_retry) = match problem {
@@ -457,7 +717,11 @@ impl<D: Devices> Controller<D> {
             Problem::Disk(_) => (format!("Couldn't download {}", voice.name), "Check the free space on your disk", true),
             Problem::Network(_) => (format!("Couldn't download {}", voice.name), "Check your internet connection", true),
         };
-        self.downloads.insert(voice.file, Download { problem: Some((title, advice)), can_retry, ..Download::default() });
+        self.downloads.insert(voice.file, Download { problem: Some((title.clone(), advice)), can_retry, ..Download::default() });
+        if self.awaited.as_ref().is_some_and(|v| v.file == voice.file) {
+            self.awaited = None;
+            self.tell_of_download(&voice, (title, advice));
+        }
     }
 
     /// The user asks for newer models.
@@ -510,6 +774,11 @@ impl<D: Devices> Controller<D> {
             }
             Some(Action::MicrophoneSettings) => self.devices.open_microphone_settings(),
             Some(Action::TypingSettings) => self.devices.open_typing_settings(),
+            Some(Action::ShowMeeting) => {
+                self.notice = None;
+                self.show_last_meeting();
+            }
+            Some(Action::CancelMeeting) => self.awaited = None,
             None => {}
         }
     }
@@ -537,6 +806,15 @@ impl<D: Devices> Controller<D> {
             }
         }
 
+        if let Some(meeting) = &self.meeting {
+            let mut view = self.meeting_view(meeting);
+            let Some(notice) = self.notice.as_ref().filter(|_| !meeting.ending) else { return (view, None) };
+            // The round button goes on showing the meeting
+            (view.title, view.detail, view.open) = (notice.view.title.clone(), notice.view.detail.clone(), true);
+            view.action = notice.view.action;
+            return (view, notice.action.clone());
+        }
+
         if self.listening || (self.finishing && self.notice.is_none()) {
             let name = self.language_name();
             let (title, detail) = match (self.listening, held) {
@@ -554,6 +832,14 @@ impl<D: Devices> Controller<D> {
             return (view, None);
         }
 
+        if let Some(voice) = &self.awaited {
+            let left: u64 = self.awaited_downloads(voice).map(|d| d.total.saturating_sub(d.done)).sum();
+            let (detail, progress) = describe_download(self.awaited_size.saturating_sub(left), self.awaited_size);
+            let mut view = View::new(Icon::Download, &voice.label, "Preparing the meeting", detail);
+            (view.open, view.purpose, view.progress, view.action) = (true, "Downloading", Some(progress), "Cancel");
+            return (view, Some(Action::CancelMeeting));
+        }
+
         if let Some(notice) = &self.notice {
             return (notice.view.clone(), notice.action.clone());
         }
@@ -567,17 +853,10 @@ impl<D: Devices> Controller<D> {
                 view.action = if download.can_retry { "Retry" } else { "" };
                 return (view, download.can_retry.then_some(Action::Retry));
             }
-            let (done, total) = (download.done as f32, download.total as f32);
-            let detail = if total == 0.0 {
-                "Starting download…".to_string()
-            } else if done >= total {
-                "Almost ready…".to_string()
-            } else {
-                format!("Downloading, {:.0} of {:.0} MB", done / 1e6, total / 1e6)
-            };
+            let (detail, progress) = describe_download(download.done, download.total);
             let mut view = View::new(Icon::Download, &label, format!("{} isn't downloaded yet", voice.name), detail);
             (view.open, view.purpose) = (true, "Downloading");
-            view.progress = Some(if total == 0.0 { 0.0 } else { done / total });
+            view.progress = Some(progress);
             return (view, None);
         }
 
@@ -585,6 +864,18 @@ impl<D: Devices> Controller<D> {
             return (View::new(Icon::Download, &label, format!("{} isn't downloaded yet", voice.name), "Click to download"), None);
         }
         (View::new(Icon::Mic, &label, voice.name, self.how_to_start()), None)
+    }
+}
+
+/// In words, and from 0 to 1.
+fn describe_download(done: u64, total: u64) -> (String, f32) {
+    let (megabytes, of) = (done as f32 / 1e6, total as f32 / 1e6);
+    if total == 0 {
+        ("Starting download…".into(), 0.0)
+    } else if done >= total {
+        ("Almost ready…".into(), 1.0)
+    } else {
+        (format!("Downloading, {megabytes:.0} of {of:.0} MB"), megabytes / of)
     }
 }
 
@@ -598,6 +889,7 @@ mod tests {
         installed: Vec<String>,
         blocked: Option<Blocked>,
         no_microphone: bool,
+        no_voice_prints: bool,
     }
 
     impl Fake {
@@ -652,6 +944,21 @@ mod tests {
         }
         fn open_typing_settings(&mut self) {
             self.note("typing settings");
+        }
+        fn start_meeting(&mut self, voice: Voice) {
+            self.note(format!("meeting on {}", voice.code));
+        }
+        fn stop_meeting(&mut self) {
+            self.note("meeting off");
+        }
+        fn show_meeting(&mut self, path: &Path, speakers: &[Speaker]) {
+            self.note(format!("show {} of {}", path.display(), speakers.len()));
+        }
+        fn has_voice_prints(&self) -> bool {
+            !self.no_voice_prints
+        }
+        fn download_voice_prints(&mut self) {
+            self.note("download voice prints");
         }
     }
 
@@ -936,6 +1243,177 @@ mod tests {
         assert_eq!((c.view().title.as_str(), c.view().action), ("Allow Say It Down to type", "Settings"));
         c.act();
         assert_eq!(log(&mut c), ["typing settings"]);
+    }
+
+    #[test]
+    fn a_meeting_is_written_until_a_click() {
+        for push_to_talk in [true, false] {
+            let mut c = ready(push_to_talk);
+            c.start_or_stop_meeting();
+            let view = c.view();
+            assert_eq!((view.title.as_str(), view.detail.as_str(), view.icon), ("Writing the meeting, 0:00", "Click to stop", Icon::Stop));
+            assert!(view.open && view.listening && c.is_in_meeting());
+            c.meeting_goes_on(Progress::Wrote("Me: Shall we start?".into()));
+            c.tick(at(3_726_000), None);
+            let view = c.view();
+            assert_eq!((view.title.as_str(), view.detail.as_str(), view.open), ("Writing the meeting, 1:02:05", "Me: Shall we start?", false));
+            c.toggle();
+            c.toggle();
+            assert_eq!(c.view().title, "Finishing the meeting…");
+            c.meeting_goes_on(Progress::Ended(End::Saved("Documents/one.txt".into(), vec![])));
+            let view = c.view();
+            assert_eq!((view.title.as_str(), view.detail.as_str(), view.action), ("The meeting is saved", "one.txt", "Open"));
+            c.act();
+            assert_eq!(log(&mut c), ["updates false", "meeting on en", "meeting off", "show Documents/one.txt of 0"][1..]);
+            assert!(!c.is_in_meeting() && c.has_last_meeting());
+            assert_eq!(c.view().title, "English", "the message has done its work");
+        }
+    }
+
+    #[test]
+    fn a_meeting_can_have_another_language_than_the_keyboard() {
+        let mut c = ready(true);
+        c.devices.installed.push("fa.tzf".into());
+        c.set_meeting_language(Some(Language::new("fa", "")));
+        c.start_or_stop_meeting();
+        assert_eq!((log(&mut c), c.view().label.as_str()), (vec!["meeting on fa".to_string()], "FA"));
+        c.toggle();
+        c.meeting_goes_on(Progress::Ended(End::Silent));
+        assert_eq!(c.language_name(), "English", "the keyboard's goes on for dictation");
+
+        // Also with a keyboard whose language has no model
+        c.tick(at(2000), Some(Language::new("cy-GB", "Welsh")));
+        c.start_or_stop_meeting();
+        assert!(c.is_in_meeting());
+    }
+
+    #[test]
+    fn a_meeting_waits_for_its_models() {
+        let mut c = ready(true);
+        c.devices.no_voice_prints = true;
+        c.set_meeting_language(Some(persian()));
+        c.start_or_stop_meeting();
+        c.start_or_stop_meeting();
+        assert_eq!(log(&mut c), ["download fa.tzf", "download voice prints"]);
+        c.download_progress("fa.tzf", 10_000_000, 38_000_000);
+        let view = c.view();
+        assert_eq!((view.title.as_str(), view.detail.as_str(), view.action), ("Preparing the meeting", "Downloading, 10 of 65 MB", "Cancel"));
+        c.devices.installed.push("fa.tzf".into());
+        c.downloaded(persian().voice().unwrap(), Ok(()));
+        assert!(!c.is_in_meeting());
+        assert_eq!(c.view().detail, "Downloading, 38 of 65 MB", "what is there still counts");
+        c.devices.no_voice_prints = false;
+        c.voice_prints_downloaded(Ok(()));
+        assert!(c.is_in_meeting());
+        assert_eq!(log(&mut c), ["meeting on fa"]);
+    }
+
+    #[test]
+    fn a_meeting_that_waits_can_be_cancelled() {
+        let mut c = ready(true);
+        c.devices.no_voice_prints = true;
+        c.start_or_stop_meeting();
+        c.act();
+        assert_eq!(c.view().title, "English");
+        c.voice_prints_downloaded(Ok(()));
+        assert!(!c.is_in_meeting());
+    }
+
+    #[test]
+    fn a_damaged_model_of_another_language_is_told_and_downloaded_again() {
+        let mut c = ready(true);
+        c.devices.installed.push("fa.tzf".into());
+        c.set_meeting_language(Some(persian()));
+        c.start_or_stop_meeting();
+        c.meeting_goes_on(Progress::Ended(End::Damaged("bad".into())));
+        assert_eq!((c.view().title.as_str(), c.view().detail.as_str()), ("Persian model is damaged", "Start the meeting again to download it"));
+        c.devices.installed.retain(|file| file != "fa.tzf");
+        log(&mut c);
+        c.start_or_stop_meeting();
+        assert_eq!(log(&mut c), ["download fa.tzf"]);
+    }
+
+    #[test]
+    fn a_meeting_is_written_without_voices_but_not_without_words() {
+        let mut c = ready(true);
+        c.devices.no_voice_prints = true;
+        c.start_or_stop_meeting();
+        c.voice_prints_downloaded(Err(Problem::Network("offline".into())));
+        assert!(c.is_in_meeting());
+        assert_eq!(c.view().title, "Can't tell voices apart this time");
+
+        let mut c = ready(true);
+        c.set_meeting_language(Some(persian()));
+        c.start_or_stop_meeting();
+        c.downloaded(persian().voice().unwrap(), Err(Problem::Network("offline".into())));
+        assert_eq!((c.view().title.as_str(), c.is_in_meeting()), ("Couldn't download Persian", false));
+        log(&mut c);
+        c.start_or_stop_meeting();
+        assert_eq!(log(&mut c), ["download fa.tzf"], "it is tried again");
+    }
+
+    #[test]
+    fn the_shortcut_does_not_dictate_in_a_meeting() {
+        let mut c = ready(true);
+        c.hold(true); // even if it was dictating
+        c.start_or_stop_meeting();
+        c.let_go(false);
+        c.microphone_stopped(None);
+        c.heard(Heard::Stopped);
+        assert_eq!(log(&mut c), ["start en", "mic on", "mic off", "meeting on en", "stop"]);
+        c.hold(true);
+        c.let_go(false);
+        let view = c.view();
+        assert_eq!((view.title.as_str(), view.icon, view.listening), ("A meeting is being written", Icon::Stop, true));
+        assert!(log(&mut c).is_empty());
+    }
+
+    #[test]
+    fn a_meeting_keeps_its_language() {
+        let mut c = ready(true);
+        c.devices.installed.push("fa.tzf".into());
+        c.start_or_stop_meeting();
+        c.tick(at(2000), Some(persian()));
+        assert_eq!(c.view().label, "EN");
+        assert_eq!(log(&mut c), ["meeting on en", "prepare fa"]);
+    }
+
+    #[test]
+    fn a_meeting_goes_on_without_a_device() {
+        let mut c = ready(true);
+        c.start_or_stop_meeting();
+        c.tick(at(20_000), None);
+        assert!(!c.view().open);
+        c.meeting_goes_on(Progress::Hears(Side::Others, false));
+        assert_eq!((c.view().detail.as_str(), c.view().open), ("Can't hear the speakers", true));
+        c.meeting_goes_on(Progress::Hears(Side::Me, false));
+        assert_eq!(c.view().detail, "Can't hear the microphone or the speakers");
+        c.meeting_goes_on(Progress::Hears(Side::Me, true));
+        c.meeting_goes_on(Progress::Hears(Side::Others, true));
+        c.meeting_goes_on(Progress::Saves(false));
+        assert_eq!(c.view().detail, "Can't save it now. Is your disk full?");
+        assert!(c.is_in_meeting());
+    }
+
+    #[test]
+    fn a_meeting_needs_a_model_and_says_when_it_fails() {
+        let mut c = ready(true);
+        c.tick(at(2000), Some(persian()));
+        c.start_or_stop_meeting();
+        assert!(!c.is_in_meeting());
+        c.tick(at(4000), None);
+        assert_eq!(log(&mut c), ["download fa.tzf"], "once");
+
+        let mut c = ready(true);
+        c.start_or_stop_meeting();
+        c.meeting_goes_on(Progress::Ended(End::Damaged("damaged".into())));
+        assert_eq!(c.view().title, "English model is damaged");
+        assert_eq!(log(&mut c), ["meeting on en", "meeting off"]);
+
+        let mut c = ready(true);
+        c.start_or_stop_meeting();
+        c.meeting_goes_on(Progress::Ended(End::Disk("full".into())));
+        assert_eq!((c.view().title.as_str(), c.view().problem), ("Couldn't save the meeting", true));
     }
 
     #[test]

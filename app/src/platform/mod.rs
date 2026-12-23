@@ -13,8 +13,32 @@ mod windows;
 pub use linux::*;
 #[cfg(target_os = "macos")]
 pub use macos::*;
+#[cfg(unix)]
+pub use unix::{documents_folder, local_time, open_file};
 #[cfg(windows)]
 pub use windows::*;
+
+/// Whether what the speakers play can be recorded, which a meeting needs.
+pub const HEARS_SPEAKERS: bool = cfg!(windows);
+
+/// The time on the user's clock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LocalTime {
+    pub year: u32,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+}
+
+impl LocalTime {
+    /// What the clock shows so many seconds later, such as "10:02:14".
+    pub fn after(&self, seconds: u32) -> String {
+        let time = (self.hour * 60 + self.minute) * 60 + self.second + seconds;
+        format!("{:02}:{:02}:{:02}", time / 3600 % 24, time / 60 % 60, time % 60)
+    }
+}
 
 /// What the user does with the shortcut.
 #[derive(Clone, Copy, Debug, PartialEq)]

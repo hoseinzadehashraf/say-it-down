@@ -1,10 +1,20 @@
-//! The microphone, or a recording in its place.
+//! The microphone, what the speakers play, or a recording in their place.
 
 use crate::speech::SAMPLE_RATE;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::path::PathBuf;
-use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
+
+/// Where sound comes from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    Microphone,
+    /// What the computer plays. Only where `platform::HEARS_SPEAKERS`. Windows gives nothing at all while nothing plays.
+    Speakers,
+    /// For tests: a 16 kHz mono float .wav, played in real time.
+    Recording(PathBuf),
+}
 
 /// What a microphone reports, from its own thread.
 pub enum Sound {
@@ -18,26 +28,22 @@ type Report = std::sync::Arc<dyn Fn(Sound) + Send + Sync>;
 
 /// Starting returns at once; a problem is reported with `Sound::Stopped`.
 pub struct Microphone {
-    recording: Option<PathBuf>,
+    source: Source,
     report: Report,
     stop: Option<Sender<()>>,
 }
 
 impl Microphone {
-    /// `recording`: for tests, a 16 kHz mono float .wav that is played in real time in place of the microphone.
-    pub fn new(recording: Option<PathBuf>, report: impl Fn(Sound) + Send + Sync + 'static) -> Microphone {
-        Microphone { recording, report: std::sync::Arc::new(report), stop: None }
+    pub fn new(source: Source, report: impl Fn(Sound) + Send + Sync + 'static) -> Microphone {
+        Microphone { source, report: std::sync::Arc::new(report), stop: None }
     }
 
     pub fn start(&mut self) {
         let (stop, stopped) = channel::<()>();
         self.stop = Some(stop);
-        let (recording, report) = (self.recording.clone(), self.report.clone());
+        let (source, report) = (self.source.clone(), self.report.clone());
         let run = move || {
-            let result = match recording {
-                Some(path) => play(&path, &report, &stopped),
-                None => record(&report, &stopped),
-            };
+            let result = listen(&source, &|| {}, &|samples| report(Sound::Samples(samples)), &stopped);
             report(Sound::Stopped(result.err()));
         };
         std::thread::Builder::new().name("microphone".into()).spawn(run).expect("a thread for the microphone");
@@ -48,12 +54,31 @@ impl Microphone {
     }
 }
 
-fn record(report: &Report, stopped: &std::sync::mpsc::Receiver<()>) -> Result<(), String> {
-    if crate::platform::is_microphone_refused() {
-        return Err("the microphone is not allowed".into());
+/// Gives 16 kHz mono sound until the other end of `stopped` is dropped, or the device fails. `opened` is called once the
+/// device works, which with speakers can be long before the first sound.
+pub fn listen(source: &Source, opened: &dyn Fn(), sound: &dyn Fn(Vec<f32>), stopped: &Receiver<()>) -> Result<(), String> {
+    match source {
+        Source::Recording(path) => play(path, opened, sound, stopped),
+        Source::Microphone | Source::Speakers => record(*source == Source::Speakers, opened, sound, stopped),
     }
-    let device = cpal::default_host().default_input_device().ok_or("there is no microphone")?;
-    let config = device.default_input_config().map_err(|e| e.to_string())?;
+}
+
+fn record(speakers: bool, opened: &dyn Fn(), sound: &dyn Fn(Vec<f32>), stopped: &Receiver<()>) -> Result<(), String> {
+    let host = cpal::default_host();
+    let (device, config) = if speakers {
+        // Recording from an output device gives what it plays
+        let device = host.default_output_device().ok_or("there are no speakers")?;
+        let config = device.default_output_config();
+        (device, config)
+    } else {
+        if crate::platform::is_microphone_refused() {
+            return Err("the microphone is not allowed".into());
+        }
+        let device = host.default_input_device().ok_or("there is no microphone")?;
+        let config = device.default_input_config();
+        (device, config)
+    };
+    let config = config.map_err(|e| e.to_string())?;
     let (channels, rate) = (config.channels() as usize, config.sample_rate());
     let format = config.sample_format();
     let (send, receive) = channel::<Result<Vec<f32>, String>>();
@@ -87,6 +112,7 @@ fn record(report: &Report, stopped: &std::sync::mpsc::Receiver<()>) -> Result<()
     }
     .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
+    opened();
 
     let mut recording = Some(stream);
     let mut resampler = Resampler::new(rate);
@@ -97,7 +123,7 @@ fn record(report: &Report, stopped: &std::sync::mpsc::Receiver<()>) -> Result<()
             Ok(Ok(samples)) => resampler.push(&samples, &mut chunk),
             Ok(Err(problem)) => return Err(problem),
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return Err("the microphone went away".into()),
+            Err(RecvTimeoutError::Disconnected) => return Err("the device went away".into()),
         }
         let ended = stopped.try_recv() == Err(std::sync::mpsc::TryRecvError::Disconnected);
         if ended {
@@ -108,7 +134,7 @@ fn record(report: &Report, stopped: &std::sync::mpsc::Receiver<()>) -> Result<()
             }
         }
         if chunk.len() >= CHUNK || (ended && !chunk.is_empty()) {
-            report(Sound::Samples(std::mem::take(&mut chunk)));
+            sound(std::mem::take(&mut chunk));
         }
         if ended {
             return Ok(());
@@ -123,13 +149,14 @@ fn is_only_a_notice(kind: cpal::ErrorKind) -> bool {
     matches!(kind, Xrun | DeviceChanged | RealtimeDenied)
 }
 
-fn play(path: &std::path::Path, report: &Report, stopped: &std::sync::mpsc::Receiver<()>) -> Result<(), String> {
+fn play(path: &std::path::Path, opened: &dyn Fn(), sound: &dyn Fn(Vec<f32>), stopped: &Receiver<()>) -> Result<(), String> {
     let samples = read_wav(path)?;
+    opened();
     let mut chunks = samples.chunks(SAMPLE_RATE as usize / 20);
     let start = std::time::Instant::now();
     for i in 1.. {
         // Silence after the end, as a microphone gives
-        report(Sound::Samples(chunks.next().map_or_else(|| vec![0.0; SAMPLE_RATE as usize / 20], <[f32]>::to_vec)));
+        sound(chunks.next().map_or_else(|| vec![0.0; SAMPLE_RATE as usize / 20], <[f32]>::to_vec));
         let next = start + Duration::from_millis(50) * i;
         match stopped.recv_timeout(next.saturating_duration_since(std::time::Instant::now())) {
             Err(RecvTimeoutError::Timeout) => {}

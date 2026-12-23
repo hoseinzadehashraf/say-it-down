@@ -2,10 +2,13 @@
 
 pub mod audio;
 pub mod controller;
+pub mod meeting;
 pub mod models;
 pub mod platform;
 pub mod settings;
+pub mod speakers;
 pub mod speech;
 pub mod typist;
 pub mod ui;
+pub mod voiceprint;
 pub mod voices;

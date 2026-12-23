@@ -11,11 +11,13 @@ pub struct Settings {
     pub push_to_talk: bool,
     /// None before the first start.
     pub start_at_login: Option<bool>,
+    /// The language of meetings, such as "fa"; None for that of the keyboard.
+    pub meeting_language: Option<String>,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { push_to_talk: true, start_at_login: None }
+        Settings { push_to_talk: true, start_at_login: None, meeting_language: None }
     }
 }
 
@@ -68,14 +70,21 @@ mod tests {
     fn remembers_settings_and_place() {
         let temporary = tempfile::tempdir().unwrap();
         let folder = Folder(temporary.path().join("Say It Down"));
-        assert_eq!(folder.settings(), Settings { push_to_talk: true, start_at_login: None });
+        assert_eq!(folder.settings(), Settings::default());
         assert_eq!(folder.place(), None);
-        folder.save_settings(&Settings { push_to_talk: false, start_at_login: Some(true) });
+        let changed = Settings { push_to_talk: false, start_at_login: Some(true), meeting_language: Some("fa".into()) };
+        folder.save_settings(&changed);
         folder.save_place(Place { x: 1880, y: -5 });
-        assert_eq!(folder.settings(), Settings { push_to_talk: false, start_at_login: Some(true) });
+        assert_eq!(folder.settings(), changed);
         assert_eq!(folder.place(), Some(Place { x: 1880, y: -5 }));
         std::fs::write(folder.0.join("settings.json"), "{").unwrap();
         assert_eq!(folder.settings(), Settings::default());
+    }
+
+    #[test]
+    fn reads_settings_written_earlier() {
+        let settings: Settings = serde_json::from_str(r#"{"push_to_talk":false,"start_at_login":true}"#).unwrap();
+        assert_eq!(settings, Settings { push_to_talk: false, start_at_login: Some(true), meeting_language: None });
     }
 
     #[test]

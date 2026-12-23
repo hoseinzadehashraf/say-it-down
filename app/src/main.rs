@@ -5,10 +5,13 @@ use std::path::PathBuf;
 
 fn main() {
     // For tests: speaks a 16 kHz mono float .wav, types only into the given process, and has settings of its own.
-    // --test-recording <file.wav> <process id>
+    // A second .wav is the others in a meeting.
+    // --test-recording <file.wav> <process id> [<others.wav>]
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let test = match &arguments[..] {
-        [flag, wav, process] if flag == "--test-recording" => process.parse().ok().map(|p| (PathBuf::from(wav), p)),
+        [flag, wav, process, others @ ..] if flag == "--test-recording" && others.len() < 2 => {
+            process.parse().ok().map(|only_into| ui::Test { recording: PathBuf::from(wav), only_into, others: others.first().map(PathBuf::from) })
+        }
         _ => None,
     };
     if test.is_none() && !platform::is_only_one() {

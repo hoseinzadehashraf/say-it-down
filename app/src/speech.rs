@@ -235,7 +235,7 @@ pub fn read(events: Vec<Event>) -> Update {
 }
 
 /// Joins words with spaces, except where the language writes them together.
-fn append(text: &mut String, words: &[Word]) {
+pub fn append(text: &mut String, words: &[Word]) {
     for word in words {
         if !text.is_empty() && !word.join {
             text.push(' ');

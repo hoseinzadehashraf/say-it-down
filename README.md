@@ -8,7 +8,9 @@ say is never sent anywhere.
 
 ![Dictating into TextEdit on a Mac](docs/mac.png)
 
-**Contents:** [Quick start](#quick-start) · [Using it](#using-it) · [Settings](#settings) · [Languages](#languages) ·
+On Windows it can also [write a meeting](#writing-a-meeting) into a text file, and tell who says what.
+
+**Contents:** [Quick start](#quick-start) · [Using it](#using-it) · [Writing a meeting](#writing-a-meeting) · [Settings](#settings) · [Languages](#languages) ·
 [Install](#install) · [Privacy](#privacy) · [If something doesn't work](#if-something-doesnt-work) ·
 [How it works](#how-it-works) · [Development](#development) · [Licence](#licence)
 
@@ -37,8 +39,48 @@ What the button shows, on a light and a dark system:
 ![All states of the button](docs/states.png)
 
 From the top: at rest; under the mouse; waiting for the microphone; recording; the words it hears, live; the same in Persian; recording without
-holding, where a click stops it; downloading a language; a failed download; a problem with the microphone; a keyboard
+holding, where a click stops it; writing a meeting; downloading what a meeting needs; a meeting that is saved; downloading a language; a failed download; a problem with the microphone; a keyboard
 language that has no speech model. A red dot on the icon by the clock also means that it is recording.
+
+## Writing a meeting
+
+For now this is on Windows only. **Start meeting** is in the settings, and in the menu of the icon by the clock. From then
+on Say It Down writes down what your microphone hears as "Me". The people that your computer plays are told apart by their
+voices, as "Speaker 1", "Speaker 2" and so on:
+
+```
+Meeting on 2026-03-09 at 10:02, in English
+
+[10:02:14] Me: Shall we start?
+[10:02:17] Speaker 1: Yes. Let me share my screen.
+[10:02:21] Speaker 2: I can see it.
+```
+
+**Language** in the settings is the language of the meeting. It can be another one than that of your keyboard, and is
+remembered. The first meeting downloads a model for voices (27 MB), and the speech model of the language if you don't have
+it yet. The meeting starts by itself when they are there.
+
+Click the round button to stop, then choose **Open** to give the speakers their names:
+
+![Giving the speakers their names](docs/meeting.png)
+
+The names replace "Speaker 1" and so on in the text. If one person became two speakers, give both the same name. **Last
+meeting** in the settings opens this window again, until you quit Say It Down.
+
+The file is in **Documents › Say It Down**. Each sentence is written there soon after it is said, so little is lost if the
+computer stops. When the meeting ends, all voices are compared once more, and speakers that were wrong are corrected in
+the file, unless you have changed it meanwhile.
+
+- **Tell the others first.** In many places you need their permission.
+- **Use headphones.** Without them your microphone hears the others too. Say It Down leaves out what it hears twice, but
+  not always all of it.
+- The speakers are a guess from their voices, so check who said what if it matters. In 15 test recordings of meetings and
+  broadcasts, two minutes each, 97% of the talk had the right speaker at the end. Two people who talk at once, or very
+  short answers, are where it goes wrong. "Others" is someone it can't tell.
+- It writes in one language. What is said in another one comes out wrong.
+- It hears everything that the computer plays, such as music and videos, on the output device that is set as default in
+  Windows. If your meeting app plays on another device, choose the same one in both.
+- You can't dictate while a meeting is being written.
 
 ## Settings
 
@@ -46,6 +88,7 @@ language that has no speech model. A red dot on the icon by the clock also means
 
 - **Push to talk**: on, it records only while you hold the shortcut or the button. Off, you start and stop it. On at first.
 - **Start with Windows** (or your Mac, or your computer): opens Say It Down when you sign in. On at first.
+- **Write a meeting**: starts and stops [writing a meeting](#writing-a-meeting), and has its language. Windows only.
 - **Check for model updates**: looks for better speech models now. It also does so at each start and once a day.
 
 ## Languages
@@ -107,10 +150,15 @@ Turn "Start with…" off in the settings, choose **Quit Say It Down**, and delet
 
 ## Privacy
 
-- Speech is recognised on your computer. No sound and no text is sent anywhere or saved to disk.
-- The microphone is on only while the button says "One moment…" or "Recording…".
-- The only connection is to [huggingface.co](https://huggingface.co/TelegramMessenger/TinyASR), to download speech models
-  and look for newer ones. Every download is checked before it is used.
+- Speech is recognised on your computer. No sound and no text is sent anywhere, and no sound is ever saved to disk.
+- What you dictate is not saved either. A meeting is: its text, and only that, goes into a file in your Documents folder,
+  and stays until you delete it. If OneDrive or another app backs up that folder, it copies the file too.
+- To tell the speakers of a meeting apart, their voices are compared on your computer. The sound and what is measured of the
+  voices are only in memory, and are gone when the meeting ends.
+- The microphone is on only while the button says "One moment…" or "Recording…", and during a meeting. What the computer
+  plays is recorded only during a meeting.
+- The only connection is to [huggingface.co](https://huggingface.co/TelegramMessenger/TinyASR), to download speech models,
+  look for newer ones, and download the [model for voices](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM). Every download is checked before it is used.
 - There is no account and nothing is measured or reported.
 
 ## If something doesn't work
@@ -119,6 +167,9 @@ Turn "Start with…" off in the settings, choose **Quit Say It Down**, and delet
 |---|---|
 | "Can't use Ctrl+Alt+Space" | Another app has this shortcut, or your Linux desktop doesn't offer shortcuts to apps. Close the other app and start Say It Down again, or use the button. |
 | "Can't use the microphone" | Connect one, and allow it for desktop apps. The **Settings** button on the message opens the right page. |
+| "Can't hear the microphone" or "the speakers" | The meeting goes on with the other one, and this one is tried again every second. Connect a device, or choose one in the sound settings of Windows. |
+| "Can't tell voices apart this time" | The model for voices couldn't be downloaded. This meeting has "Others" for all of them, and the next one tries again. |
+| "Couldn't save the meeting" | Check the free space on your disk, and that apps may write in your Documents folder. |
 | "Can't type into this app" | On Windows, the app runs as administrator. Click another app: your text waits. Or run Say It Down as administrator too. |
 | "Allow Say It Down to type" | On a Mac, turn it on under Accessibility. On Linux, approve the question of your desktop. Your text waits until you do. |
 | "Couldn't download…" | Check your internet connection and choose **Retry**. |
@@ -141,6 +192,10 @@ keyboard language ──↗      ↕                              ↑
 - The **typist** sends one character at a time, no faster than the app takes them, and waits while keys such as Ctrl are
   held. On Windows and X11 it presses the real keys of your keyboard's layout where it can. Line breaks and tabs are typed
   as spaces, so that it never presses Enter for you.
+- A **meeting** has two recognitions side by side, one for the microphone and one for what the speakers play. It puts
+  their sentences in order of time, and leaves out words that the microphone heard from the speakers.
+- To tell **who speaks**, the sound of each phrase is turned into a voice print: 256 numbers that are alike for the same
+  person. Phrases with prints that are alike get the same speaker.
 - A new **speech model** replaces the old one only after its checksum matches and it could be loaded.
 
 ## Development
@@ -160,6 +215,8 @@ cargo test -p say-it-down
 | `app/src/ui.rs` | Connects the windows, the mouse and the devices to the controller |
 | `app/src/platform/` | One file for each system: keyboard language, typing, shortcut, window, starting with the computer |
 | `app/src/speech.rs`, `audio.rs` | Recognition and the microphone |
+| `app/src/meeting.rs` | Writing a meeting into a file |
+| `app/src/voiceprint.rs`, `speakers.rs` | What a voice is like, and which phrases are of the same person |
 | `app/src/models.rs`, `voices.rs` | Downloading and updating models, and which model a keyboard language uses |
 | `app/src/typist.rs`, `settings.rs` | Typing in order, and what is remembered between runs |
 | `app/ui/` | The interface, in [Slint](https://slint.dev) |
@@ -172,12 +229,13 @@ cargo test -p say-it-down
 
 | Command | What it does |
 |---|---|
-| `cargo test -p say-it-down -- --ignored reaches_the_real_host` | Checks the connection to the host of the models |
+| `cargo test -p say-it-down -- --ignored _the_real_` | Checks the connection to the host of the models, and downloads the one for voices |
 | `xvfb-run -a cargo test -p say-it-down --test x11 -- --ignored --test-threads 1 --skip the_app` | Types and uses the shortcut on a private X11 display |
 | `cargo test -p say-it-down --test mac -- --ignored` | Tries the whole app on a Mac. It takes over the mouse and the keyboard. |
-| `cargo run -p say-it-down --example microphone -- raw` | Shows what the system reports about the microphone, for two seconds. `times` measures how fast it starts, and nothing tries the app's own code. |
-| `cargo run -p say-it-down --example preview -- preview.png` | Draws every state of the button and the settings, as in the pictures above |
-| `say-it-down --test-recording <file.wav> <process id>` | Uses a recording (16 kHz mono float) in place of the microphone, types only into that process, and has settings of its own |
+| `cargo run -p say-it-down --example microphone -- raw` | Shows what the system reports about the microphone, for two seconds. `times` measures how fast it starts, `speakers` tries to record what the speakers play, and nothing tries the app's own code. |
+| `cargo run --release -p say-it-down --example meeting -- <me.wav> <others.wav> <models> <folder> <seconds> [language]` | Writes a meeting from two recordings, in real time or, with 0 seconds, as fast as it can |
+| `cargo run -p say-it-down --example preview -- preview.png` | Draws every state of the button, the settings and the names after a meeting, as in the pictures above |
+| `say-it-down --test-recording <file.wav> <process id> [<others.wav>]` | Uses a recording (16 kHz mono float) in place of the microphone, types only into that process, and has settings of its own. The second recording is the others in a meeting. |
 
 ### Packages
 
@@ -196,3 +254,7 @@ files and adds them to a new release.
 
 GPL-3.0-or-later. tinyasr and its models have this licence, and Slint is used under GPL-3.0. If you pass the
 app on, changed or not, its source code must be available under the same licence.
+
+The model for voices is
+[wespeaker-voxceleb-resnet34-LM](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM) by the WeSpeaker
+project, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). It is downloaded unchanged.

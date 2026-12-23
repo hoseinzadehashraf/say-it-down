@@ -1,9 +1,10 @@
-//! Draws every state of the button and the settings, light and dark, into one picture:
+//! Draws every state of the button, the settings and the names after a meeting, light and dark, into one picture:
 //! cargo run --example preview -- preview.png
 
 use say_it_down::controller::{Icon, View};
-use say_it_down::ui::{FloatingButton, SettingsWindow, Theme, show};
-use slint::{ComponentHandle, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode};
+use say_it_down::ui::{FloatingButton, MeetingWindow, Palette, SettingsWindow, SpeakerRow, Theme, show};
+use slint::language::ColorScheme;
+use slint::{ComponentHandle, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -32,6 +33,9 @@ fn views() -> Vec<View> {
         View { speech: "The meeting starts at nine tomorrow morning. Please bring the report".into(), ..recording.clone() },
         View { speech: "سلام، این یک آزمایش است".into(), right_to_left: true, label: "FA".into(), ..recording },
         View { listening: true, ..view(Icon::Stop, "EN", "Recording…", "Speak English") },
+        View { listening: true, ..view(Icon::Stop, "EN", "Writing the meeting, 12:34", "Speaker 1: Shall we start with the budget?") },
+        View { progress: Some(0.4), action: "Cancel", ..view(Icon::Download, "FA", "Preparing the meeting", "Downloading, 24 of 61 MB") },
+        View { action: "Open", ..view(Icon::Check, "EN", "The meeting is saved", "2026-03-09 10.02 meeting.txt") },
         View { progress: Some(0.62), ..view(Icon::Download, "FA", "Persian isn't downloaded yet", "Downloading, 21 of 34 MB") },
         View { problem: true, action: "Retry", ..view(Icon::Alert, "FA", "Couldn't download Persian", "Check your internet connection") },
         View { problem: true, action: "Settings", ..view(Icon::Alert, "EN", "Can't use the microphone", "Is it connected and allowed?") },
@@ -47,10 +51,22 @@ fn main() {
     button.set_placed(true);
     button.show().unwrap();
     settings.set_push_to_talk(true);
+    settings.set_has_meetings(true);
     settings.set_version(env!("CARGO_PKG_VERSION").into());
     settings.show().unwrap();
+    let meeting = MeetingWindow::new().unwrap();
+    let speaker = |name: &str, said: &str, new: &str| SpeakerRow { name: name.into(), said: said.into(), new_name: new.into() };
+    let speakers = [
+        speaker("Me", "Shall we start? I have three things for today.", ""),
+        speaker("Speaker 1", "Yes. Let me share my screen, so that you can all see the budget.", "Sara"),
+        speaker("Speaker 2", "I looked at the numbers of last month.", ""),
+    ];
+    meeting.set_speakers(ModelRc::new(VecModel::from_iter(speakers)));
+    meeting.set_file("2026-03-09 10.02 meeting.txt".into());
+    meeting.show().unwrap();
 
     let views = views();
+    let turns = views.len() + 2;
     let pictures = Rc::new(RefCell::new(Vec::<SharedPixelBuffer<Rgba8Pixel>>::new()));
     let step = std::cell::Cell::new(0);
     let timer = Timer::default();
@@ -59,16 +75,25 @@ fn main() {
         // Every state has half a second to settle
         let i = step.replace(step.get() + 1);
         if i > 0 {
-            let settings_turn = i % (views.len() + 1) == 0;
-            taken.borrow_mut().push(if settings_turn { settings.window() } else { button.window() }.take_snapshot().unwrap());
+            let window = match (i - 1) % turns {
+                turn if turn < views.len() => button.window(),
+                turn if turn == views.len() => settings.window(),
+                _ => meeting.window(),
+            };
+            taken.borrow_mut().push(window.take_snapshot().unwrap());
         }
-        if i == 2 * (views.len() + 1) {
+        if i == 2 * turns {
             let _ = slint::quit_event_loop();
             return;
         }
-        button.global::<Theme>().set_dark(i > views.len());
-        settings.global::<Theme>().set_dark(i > views.len());
-        if let Some(view) = views.get(i % (views.len() + 1)) {
+        let is_dark = i >= turns;
+        let scheme = if is_dark { ColorScheme::Dark } else { ColorScheme::Light };
+        button.global::<Theme>().set_dark(is_dark);
+        settings.global::<Theme>().set_dark(is_dark);
+        settings.global::<Palette>().set_color_scheme(scheme);
+        meeting.global::<Theme>().set_dark(is_dark);
+        meeting.global::<Palette>().set_color_scheme(scheme);
+        if let Some(view) = views.get(i % turns) {
             show(&button, view);
             button.set_level(0.6);
         }
@@ -78,7 +103,7 @@ fn main() {
     // Light on the left, dark on the right, over what could be a desktop
     let pictures = pictures.borrow();
     let half = pictures.len() / 2;
-    let column = pictures[0].width() / 2 + 60;
+    let column = pictures.iter().map(|p| p.width()).max().unwrap() + 24;
     let height: u32 = pictures[..half].iter().map(|p| p.height()).sum();
     let mut out = vec![0u8; (2 * column * height * 3) as usize];
     for (side, back) in [(0, [205u8, 214, 224]), (1, [58, 66, 78])] {

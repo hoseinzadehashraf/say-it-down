@@ -70,6 +70,24 @@ impl Language {
     }
 }
 
+/// The tag and the English name of every language with a model, by name.
+pub fn all() -> Vec<(&'static str, String)> {
+    let mut all: Vec<(&str, String)> = vec![];
+    for (i, &(tag, file, code, name)) in VOICES.iter().enumerate() {
+        if VOICES[..i].iter().any(|v| (v.1, v.2) == (file, code)) {
+            continue; // another name for the same
+        }
+        let name = match code {
+            "zh-Hans" => "Chinese (simplified)",
+            "zh-Hant" => "Chinese (traditional)",
+            _ => name,
+        };
+        all.push((tag, name.to_string()));
+    }
+    all.sort_by(|a, b| a.1.cmp(&b.1));
+    all
+}
+
 /// Keyboard language, model file, code in it, English name.
 #[rustfmt::skip]
 const VOICES: &[(&str, &str, &str, &str)] = &[
@@ -197,6 +215,14 @@ mod tests {
         for tag in ["sw-KE", "cy-GB", "pa-Arab-PK", "az-Cyrl-AZ", ""] {
             assert_eq!(voice(tag), None, "{tag}");
         }
+    }
+
+    #[test]
+    fn lists_every_language_once() {
+        let all = all();
+        assert!(all.iter().all(|(tag, _)| Language::new(tag, "").voice().is_some()));
+        assert!(all.windows(2).all(|w| w[0].1 < w[1].1), "{all:?}");
+        assert!(all.contains(&("fa", "Persian".into())) && all.contains(&("zh-Hant", "Chinese (traditional)".into())));
     }
 
     #[test]
