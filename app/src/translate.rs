@@ -314,6 +314,11 @@ fn begun(answer: &str, count: usize) -> Vec<Option<String>> {
     lines
 }
 
+/// Some models say the line itself before they translate it. `begun`: as far as it is there.
+fn repeats(text: &str, begun: &str) -> bool {
+    text.starts_with(begun.trim_end_matches(COMING).trim_end())
+}
+
 /// The lines of an answer by their numbers.
 fn split(answer: &str, count: usize) -> Vec<Option<String>> {
     // Some models think aloud first
@@ -706,7 +711,8 @@ fn work(orders: &Receiver<Order>, translations: &Translations, drafts: &Drafts, 
             before = (meeting.clone(), VecDeque::new());
         }
         let coming = |begun: Vec<Option<String>>| {
-            let pairs: Vec<_> = lines.iter().zip(begun).filter_map(|(text, begun)| Some((text.clone(), begun?))).collect();
+            let new = lines.iter().zip(begun).filter_map(|(text, begun)| Some((text.clone(), begun?)));
+            let pairs: Vec<_> = new.filter(|(text, begun)| !repeats(text, begun)).collect();
             if !pairs.is_empty() {
                 report(Outcome::Coming(language.clone(), pairs));
             }
@@ -948,6 +954,8 @@ mod tests {
             assert_eq!(begun(nothing, 1), [None], "{nothing}");
         }
         assert_eq!(begun("<think>1: no</think>\n1: Ye", 1), some(&["Ye …"]));
+        assert!(repeats("Shall we start?", "Shall we …") && repeats("Shall we start?", "Shall we start?"));
+        assert!(!repeats("Shall we start?", "Sollen wir …"));
     }
 
     #[test]

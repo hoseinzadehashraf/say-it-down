@@ -4,6 +4,7 @@ use super::meetings::{SECOND, WIDE, begins_alike, resize};
 use super::*;
 use crate::transcripts::{has_draft, put_translations};
 use crate::translate::{COMING, Key, Problem, Translations, Translator};
+use std::collections::HashMap;
 
 pub struct Translation {
     pub translations: Translations,
@@ -30,6 +31,12 @@ fn is_said(row: &TextRow) -> bool {
 /// Whether its translation is not complete.
 fn is_awaited(row: &TextRow) -> bool {
     row.translation.ends_with(COMING) || row.translation.is_empty() && is_said(row)
+}
+
+/// Puts translations next to their lines. `is_final`: then they also replace what is there, as a service may have begun
+/// with something else, such as the line itself. The same words mean the same in any meeting.
+fn put(rows: &VecModel<TextRow>, pairs: &HashMap<String, String>, is_final: bool) {
+    change(rows, |row| if is_awaited(row) || is_final && is_said(row) { pairs.get(row.text.as_str()).cloned() } else { None });
 }
 
 fn change(rows: &VecModel<TextRow>, new: impl Fn(&TextRow) -> Option<String>) {
@@ -307,14 +314,14 @@ impl App {
             }
             Outcome::Coming(language, pairs) => {
                 if language == self.translation_language().1 {
-                    self.show_pairs(pairs);
+                    self.show_pairs(pairs, false);
                 }
                 None
             }
             Outcome::Translated(path, language, pairs) => {
                 if language == self.translation_language().1 {
                     self.put_into_text(&self.translation.translations.path_now(&path));
-                    self.show_pairs(pairs);
+                    self.show_pairs(pairs, true);
                 }
                 None
             }
@@ -322,14 +329,12 @@ impl App {
         self.with_meetings(|window| self.render_translation(window));
     }
 
-    fn show_pairs(&self, pairs: Vec<(String, String)>) {
-        let pairs: std::collections::HashMap<String, String> = pairs.into_iter().collect();
-        // The same words mean the same in any meeting
-        let new = |row: &TextRow| if is_awaited(row) { pairs.get(row.text.as_str()).cloned() } else { None };
+    fn show_pairs(&self, pairs: Vec<(String, String)>, is_final: bool) {
+        let pairs = pairs.into_iter().collect();
         if let Some(live) = &*self.meetings.live.borrow() {
-            change(&live.rows, new);
+            put(&live.rows, &pairs, is_final);
         }
-        change(&self.meetings.rows.borrow(), new);
+        put(&self.meetings.rows.borrow(), &pairs, is_final);
     }
 
     fn set_up_service(&self) {
@@ -410,6 +415,18 @@ mod tests {
     fn a_translation_grows_until_it_is_complete() {
         assert!(["", COMING, "Guten …"].iter().all(|t| is_awaited(&row("Good day.", t))));
         assert!(!is_awaited(&row("Good day.", "Guten Tag.")));
+    }
+
+    #[test]
+    fn the_final_translation_replaces_what_came_before() {
+        let rows = VecModel::from_iter([row("One", COMING), row("Two", COMING), row("Three", "Drei")]);
+        let shown = || rows.iter().map(|r| r.translation.to_string()).collect::<Vec<_>>();
+        let pairs = |all: &[(&str, &str)]| all.iter().map(|(text, new)| (text.to_string(), new.to_string())).collect();
+        // The service begins with the lines themselves
+        put(&rows, &pairs(&[("One", "One"), ("Two", "Tw …"), ("Three", "Three")]), false);
+        assert_eq!(shown(), ["One", "Tw …", "Drei"]);
+        put(&rows, &pairs(&[("One", "Eins"), ("Two", "Zwei")]), true);
+        assert_eq!(shown(), ["Eins", "Zwei", "Drei"]);
     }
 
     #[test]
