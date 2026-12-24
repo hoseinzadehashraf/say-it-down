@@ -2497,6 +2497,11 @@ impl Model {
         self.head.is_some()
     }
 
+    /// Say It Down: whether `Stream` encodes all of its left context again for every chunk.
+    pub fn streams_without_cache(&self) -> bool {
+        self.zap.is_some()
+    }
+
     pub fn stream(&self, lang: usize) -> Stream<'_> {
         Stream::new(self, lang)
     }

@@ -1,5 +1,6 @@
 //! Turns audio into text on its own thread.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -143,7 +144,7 @@ impl Worker {
             (self.report)(Heard::Failed(voice.clone(), format!("the model has no language {}", voice.code)));
             return None;
         }
-        let mut session = start_session(&model, voice.code);
+        let mut session = start_session(&model, voice.code, Rc::new(Cell::new(1.0)));
         let tell = |update: Update| {
             if !update.finished.is_empty() {
                 (self.report)(Heard::Said(voice.clone(), update.finished));
@@ -201,16 +202,18 @@ pub fn load_model(model: &std::path::Path, detector: &std::path::Path) -> Result
     // The engine checks what it reads, but a damaged file must not end the app if it missed something.
     let loaded = std::panic::catch_unwind(|| Models::load(Files { asr: &asr, vad: &vad }));
     let mut models = loaded.map_err(|_| "the model is damaged".to_string())?.map_err(str::to_string)?;
-    // Leave cores for the app being typed into: more threads than this gain little on short audio chunks.
+    // Leave a core for the other apps: more threads than this gain little on short audio chunks.
     let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
-    models.set_threads((cores / 2).clamp(1, 4));
+    models.set_threads((cores * 3 / 4).clamp(1, 4));
     Ok(models)
 }
 
-pub fn start_session<'m>(model: &'m Models, code: &str) -> Session<'m> {
+/// `slowness`: how many times slower than it is the engine shall think the computer to be, such as when it has more to do.
+pub fn start_session<'m>(model: &'m Models, code: &str, slowness: Rc<Cell<f64>>) -> Session<'m> {
     let begin = Instant::now();
     // The clock lets the engine measure its own speed, so that it re-reads open sentences less often on a slow computer.
-    let options = Options { start_lang: code.to_string(), clock: Some(Box::new(move || begin.elapsed().as_secs_f64())), low_cpu: true, ..Options::default() };
+    let clock = move || begin.elapsed().as_secs_f64() * slowness.get();
+    let options = Options { start_lang: code.to_string(), clock: Some(Box::new(clock)), low_cpu: true, ..Options::default() };
     Session::new(model, &[code], options)
 }
 

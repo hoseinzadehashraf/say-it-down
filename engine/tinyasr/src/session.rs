@@ -92,6 +92,7 @@ impl<'m> Session<'m> {
     pub fn new(m: &'m Models, langs: &[&str], opt: Options) -> Session<'m> {
         let langs = allowed(m, langs);
         let lang = m.asr.lang_index(&opt.start_lang).filter(|l| langs.contains(l)).unwrap_or(langs[0]);
+        let low_cpu = opt.low_cpu;
         Session {
             m,
             #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
@@ -128,7 +129,9 @@ impl<'m> Session<'m> {
             finished: false,
             ev: Vec::new(),
             unfinished: false,
-            skip_stream: false,
+            // Say It Down: a Zapformer has no caches for streaming and encodes the last 3 s again for every 0.32 s, in silence
+            // too. That is more work than all re-decodes, which give the same text as soon.
+            skip_stream: low_cpu && m.asr.streams_without_cache(),
             stream_secs: 0.0,
             stream_aud: 0,
             open_ends: Vec::new(),

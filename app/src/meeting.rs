@@ -10,10 +10,12 @@ use crate::speech::{SAMPLE_RATE, append, load_model, start_session};
 use crate::transcripts::{Draft, Line, heading, parse, recover, rename};
 use crate::voiceprint::VoicePrinter;
 use crate::voices::Voice;
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
@@ -189,6 +191,7 @@ fn write(plan: &Plan, (begin, clock): (Instant, LocalTime), queue: &Receiver<Wor
         match work {
             Ok(Work::Sound(side, at, samples)) => {
                 now = now.max((at - begin).as_secs_f64());
+                minutes.catch_up(at.elapsed().as_secs_f64());
                 minutes.hear(side, now, &samples);
             }
             Ok(Work::Opened(side)) | Ok(Work::Failed(side)) => {
@@ -243,15 +246,26 @@ struct Minutes<'m> {
     page: Page,
     /// When it was last told what is being said.
     told: f64,
+    /// For both sessions: see `start_session`.
+    slowness: Rc<Cell<f64>>,
 }
 
 impl<'m> Minutes<'m> {
     fn new(plan: &Plan, model: &'m Models, mut page: Page) -> Minutes<'m> {
         let printer = plan.voices.as_ref().and_then(|path| VoicePrinter::load(path).inspect_err(|e| eprintln!("voices: {e}")).ok());
         page.knows_voices = printer.is_some();
-        let track =
-            |printer| Track { session: start_session(model, plan.voice.code), timeline: Timeline::default(), open: vec![], sound: Sound::default(), printer };
-        Minutes { tracks: [track(None), track(printer)], transcript: Transcript::default(), page, told: 0.0 }
+        let slowness = Rc::new(Cell::new(1.0));
+        let track = |printer| {
+            let session = start_session(model, plan.voice.code, slowness.clone());
+            Track { session, timeline: Timeline::default(), open: vec![], sound: Sound::default(), printer }
+        };
+        Minutes { tracks: [track(None), track(printer)], transcript: Transcript::default(), page, told: 0.0, slowness }
+    }
+
+    /// `behind`: how old the sound is, in seconds. Each session keeps its own work below real time, but knows nothing of the
+    /// other one. When both together are too much, the open words are read less often, until all is up to date again.
+    fn catch_up(&self, behind: f64) {
+        self.slowness.set(slowness(behind));
     }
 
     /// Sound that ended at `now`.
@@ -282,6 +296,11 @@ impl<'m> Minutes<'m> {
         self.page.write(self.transcript.take([f32::INFINITY; 2]), report);
         self.page.finish()
     }
+}
+
+/// From 1, when there is no hurry, to 4.
+fn slowness(behind: f64) -> f64 {
+    (behind + 0.5).clamp(1.0, 4.0)
 }
 
 /// Words that one person said without a pause.
@@ -1256,6 +1275,11 @@ mod tests {
         page.finish();
         let text = std::fs::read_to_string(path).unwrap();
         assert!(text.ends_with("[23:59:51] Me: One.\n[23:59:52] Me: Two.\n[23:59:53] Me: Three.\n"), "{text}");
+    }
+
+    #[test]
+    fn hurries_only_when_it_is_behind() {
+        assert_eq!([0.0, 0.3, 1.5, 60.0].map(slowness), [1.0, 1.0, 2.0, 4.0]);
     }
 
     #[test]
