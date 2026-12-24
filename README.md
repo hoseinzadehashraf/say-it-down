@@ -106,7 +106,7 @@ Choose the **Language** that is spoken in it, then **Import a recording**, and a
 app has saved. MP3, M4A, WAV, OGG, Opus (such as voice messages of Telegram and WhatsApp), FLAC, AIFF and CAF can be
 read, and the sound of MP4, MOV, WebM and MKV videos.
 
-This is much faster than to play it: an hour of it takes about four minutes on a computer of 2014 with four cores. You see the text grow, and how far it is. **Stop import** keeps what is written until then.
+This is much faster than to play it: an hour of it takes four to five minutes on a computer of 2014 with four cores. You see the text grow, and how far it is. **Stop import** keeps what is written until then.
 
 The text gets the name of the recording, and is in the list like a meeting. You can do the same with it: names for the speakers, a
 translation, export. Two things are different:
