@@ -45,10 +45,11 @@ that is ready; a keyboard language that has no speech model. A red dot on the ic
 ## Writing a meeting
 
 For now this is on Windows only. Open **Meetings** in the settings, or in the menu of the icon by the clock. Then start in
-one of two ways:
+one of these ways:
 
 - **New meeting** begins a new text.
 - **Continue** goes on in an earlier one: choose it in the list first. What is new comes under a line with the date.
+- **Import a recording** writes [one that you have already](#importing-a-recording).
 
 The window grows, and shows the text as it is said. Words in italics may still change:
 
@@ -98,6 +99,22 @@ you have changed it meanwhile.
 - It hears everything that the computer plays, such as music and videos, on the output device that is set as default in
   Windows. If your meeting app plays on another device, choose the same one in both.
 - You can't dictate while a meeting is being written.
+
+### Importing a recording
+
+Choose the **Language** that is spoken in it, then **Import a recording**, and a file: a voice message, a recording of your phone, or what a meeting
+app has saved. MP3, M4A, WAV, OGG, Opus (such as voice messages of Telegram and WhatsApp), FLAC, AIFF and CAF can be
+read, and the sound of MP4, MOV, WebM and MKV videos.
+
+This is much faster than to play it: an hour of it takes about four minutes on a computer of 2014 with four cores. You see the text grow, and how far it is. **Stop import** keeps what is written until then.
+
+The text gets the name of the recording, and is in the list like a meeting. You can do the same with it: names for the speakers, a
+translation, export. Two things are different:
+
+- The times count from the beginning of the recording: `[00:12:34]` is where you find it in there.
+- Nobody is "Me". You are one of the speakers, and can give yourself your name.
+
+The recording itself is only read. It is not copied, changed or sent anywhere.
 
 ### Translating a meeting
 
@@ -273,6 +290,9 @@ Turn "Start with…" off in the settings, choose **Quit Say It Down**, and delet
 | "Can't tell voices apart this time" | The model for voices couldn't be downloaded. This meeting has "Others" for all of them, and the next one tries again. |
 | "Couldn't save the meeting" | Check the free space on your disk, and that apps may write in your Documents folder. |
 | "…doesn't accept the key", "…doesn't know this address or model" | The service for the translation refuses. Choose **Set up** next to it. The meeting itself goes on, and so does the translation once it works. |
+| "Couldn't read the recording" | It is damaged, protected against copying, or of a kind that isn't [in the list](#importing-a-recording). Open it in another app, and save it as MP3 or WAV there. |
+| "No words found in the recording" | Usually the **Language** in the window isn't the one that is spoken. Choose the right one and import again. |
+| "Couldn't read all of the recording" | It is damaged from some place on, as when a phone ran out of power. The text until there is saved. |
 | "Your last meeting was cut off" | The app or the computer stopped during a meeting. Its text is saved: **Open** shows it, and **Continue** goes on in it. |
 | "Can't type into this app" | On Windows, the app runs as administrator. Click another app: your text waits. Or run Say It Down as administrator too. |
 | "Allow Say It Down to type" | On a Mac, turn it on under Accessibility. On Linux, approve the question of your desktop. Your text waits until you do. |
@@ -321,7 +341,8 @@ cargo test -p say-it-down
 | `app/src/ui.rs` | Connects the windows, the mouse and the devices to the controller |
 | `app/src/platform/` | One file for each system: keyboard language, typing, shortcut, window, starting with the computer |
 | `app/src/speech.rs`, `audio.rs` | Recognition and the microphone |
-| `app/src/meeting.rs` | Writing a meeting into a file |
+| `app/src/meeting.rs` | Writing a meeting, or a recording, into a file |
+| `app/src/recording.rs` | Reading the sound of a file, for the import |
 | `app/src/transcripts.rs` | The files of meetings: the list, names, Markdown, and what a crash left |
 | `app/src/people.rs` | The voices that are remembered between meetings |
 | `app/src/translate.rs`, `ui/translation.rs` | Translating a meeting: the service, and the text next to the other |
@@ -345,6 +366,7 @@ cargo test -p say-it-down
 | `cargo test -p say-it-down --test mac -- --ignored` | Tries the whole app on a Mac. It takes over the mouse and the keyboard. |
 | `cargo run -p say-it-down --example microphone -- raw` | Shows what the system reports about the microphone, for two seconds. `times` measures how fast it starts, `speakers` tries to record what the speakers play, and nothing tries the app's own code. |
 | `cargo run --release -p say-it-down --example meeting -- <me.wav> <others.wav> <models> <folder> <seconds> [language]` | Writes a meeting from two recordings, in real time or, with 0 seconds, as fast as it can |
+| `cargo run --release -p say-it-down --example import -- <recording> <models> <folder> [language]` | Imports a recording, and shows what is reported and when |
 | `cargo run -p say-it-down --example preview -- preview.png` | Draws every state of the button, the settings and a meeting, as in the pictures above |
 | `say-it-down --test-recording <file.wav> <process id> [<others.wav>]` | Uses a recording (16 kHz mono float) in place of the microphone, types only into that process, and has settings of its own. The second recording is the others in a meeting. |
 
@@ -371,6 +393,9 @@ the version of its release.
 
 GPL-3.0-or-later. tinyasr and its models have this licence, and Slint is used under GPL-3.0. If you pass the
 app on, changed or not, its source code must be available under the same licence.
+
+Recordings are read by [Symphonia](https://github.com/pdeljanov/Symphonia) and
+[symphonia-opus](https://github.com/jiztastamablastamarang/symphonia-opus), under MPL-2.0.
 
 The model for voices is
 [wespeaker-voxceleb-resnet34-LM](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM) by the WeSpeaker

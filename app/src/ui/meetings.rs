@@ -1,6 +1,7 @@
 //! The window with all meetings, and the text of the one that is being written.
 
 use super::*;
+use crate::recording::KINDS;
 use crate::transcripts::{Line, Saved, export, list, name_of, name_speakers, read, rename, speakers};
 
 /// The first in the list of languages for a meeting.
@@ -125,6 +126,11 @@ impl App {
                 let onto = app.meetings.chosen.borrow().clone();
                 app.control(|c| c.start_meeting(onto));
             });
+            forward!(window, on_import_clicked, |_app| {
+                // It waits for the user
+                let owner = platform::active_window();
+                std::thread::spawn(move || platform::choose_recording(owner, &KINDS).map(|path| tell(News::Import(path))));
+            });
             forward!(window, on_stop_clicked, |app| app.control(|c| c.stop_meeting()));
             forward!(window, on_cancel_clicked, |app| app.control(|c| c.cancel_meeting()));
             forward!(window, on_meeting_clicked, |app, index| {
@@ -222,6 +228,7 @@ impl App {
         let controller = self.controller.borrow();
         self.with_meetings(|window| {
             window.set_in_meeting(controller.is_in_meeting());
+            window.set_is_import(controller.is_importing());
             window.set_is_ending(controller.is_meeting_ending());
             window.set_is_waiting(controller.is_meeting_awaited());
             window.set_status(controller.meeting_status().into());

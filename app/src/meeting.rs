@@ -1,14 +1,16 @@
 //! Writes what is said in a meeting into a text file, as it is said: the microphone is "Me", and the people that the
 //! speakers play are "Speaker 1", "Speaker 2" and so on, by their voices. Only the text is kept, never the sound.
+//! It can also write a recording, much faster than that plays.
 
 use crate::audio::{Source, listen, loudness};
 use crate::models::save;
 use crate::people::{Known, People, number_of};
 use crate::platform::{LocalTime, local_time};
+use crate::recording::Recording;
 use crate::speakers::{Live, MEMORABLE, Piece, Voice as Heard, recognise, voices, who_said_what};
 use crate::speech::{SAMPLE_RATE, append, load_model, start_session};
-use crate::transcripts::{Draft, Line, heading, parse, recover, rename};
-use crate::voiceprint::VoicePrinter;
+use crate::transcripts::{Draft, Line, file_name, heading, heading_of_import, parse, recover, rename};
+use crate::voiceprint::{Print, VoicePrinter};
 use crate::voices::Voice;
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -17,10 +19,10 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use tinyasr::{Event, Models, Session, Word};
+use tinyasr::{DEFAULT_BEAM, Event, Models, Session, Transcription, Word};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Side {
@@ -45,12 +47,14 @@ impl Side {
 #[derive(Clone, Debug, PartialEq)]
 pub enum End {
     Saved(PathBuf),
-    /// Something went wrong in the app, but the text until then is in the file.
+    /// Something went wrong in the app or with the recording, but the text until then is in the file.
     Broken(PathBuf),
     /// Nobody spoke, so there is no file, or no more in it than before.
     Silent,
     /// The speech model could not be used.
     Damaged(String),
+    /// The recording could not be used.
+    Unreadable(String),
     Disk(String),
 }
 
@@ -64,6 +68,8 @@ pub enum Progress {
     Wrote(Line),
     /// What is being said, and may still change. It replaces the previous.
     Hearing(Vec<Line>),
+    /// How much of a recording is written, and how long it is if that is known. In seconds.
+    Read(f32, Option<f32>),
     /// The file has another name, as the user wanted, or why not.
     Renamed(Result<PathBuf, String>),
     /// Whether this side can be heard. A device that fails is tried again until the end.
@@ -75,7 +81,7 @@ pub enum Progress {
 }
 
 pub struct Plan {
-    /// Of `Side::BOTH`.
+    /// What a meeting hears, of `Side::BOTH`.
     pub sources: [Source; 2],
     pub voice: Voice,
     pub model: PathBuf,
@@ -123,13 +129,17 @@ impl Meeting {
             stop
         };
         let ears = Side::BOTH.map(ear).into();
-        let write = move || {
-            let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write(&plan, begin, &queue, &new_names, &*report)));
-            let broken = || recover(&plan.draft).map_or(End::Damaged("the recognition failed".into()), End::Broken);
-            report(Progress::Ended(written.unwrap_or_else(|_| broken())));
-        };
-        let writer = std::thread::Builder::new().name("meeting".into()).spawn(write).expect("a thread to write");
+        let writer = spawn_writer(plan, report, End::Damaged, move |plan, report| write(plan, begin, &queue, &new_names, report));
         Meeting { ears, names, writer }
+    }
+
+    /// Writes a recording into a new text. Returns at once.
+    pub fn import(plan: Plan, recording: PathBuf, report: impl Fn(Progress) + Send + Sync + 'static) -> Meeting {
+        let clock = local_time();
+        let (stop, stopped) = channel();
+        let (names, new_names) = channel();
+        let writer = spawn_writer(plan, Arc::new(report), End::Unreadable, move |plan, report| import(plan, clock, &recording, &stopped, &new_names, report));
+        Meeting { ears: vec![stop], names, writer }
     }
 
     /// What was said until now is still written, and then `Progress::Ended` comes.
@@ -150,6 +160,21 @@ impl Meeting {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+/// Whatever happens, `Progress::Ended` comes. `failed`: how it ends if it fails before there is any text.
+fn spawn_writer(
+    plan: Plan,
+    report: Arc<dyn Fn(Progress) + Send + Sync>,
+    failed: fn(String) -> End,
+    write: impl FnOnce(&Plan, &dyn Fn(Progress)) -> End + Send + 'static,
+) -> JoinHandle<()> {
+    let run = move || {
+        let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write(&plan, &*report)));
+        let broken = || recover(&plan.draft).map_or_else(|| failed("the recognition failed".into()), End::Broken);
+        report(Progress::Ended(written.unwrap_or_else(|_| broken())));
+    };
+    std::thread::Builder::new().name("meeting".into()).spawn(run).expect("a thread to write")
 }
 
 /// Until stopped. If a device fails, such as a headset that is unplugged, another may take its place.
@@ -207,6 +232,87 @@ fn write(plan: &Plan, (begin, clock): (Instant, LocalTime), queue: &Receiver<Wor
     }
 }
 
+/// Everyone in a recording is one of the others: it does not say who the user is.
+fn import(plan: &Plan, clock: LocalTime, path: &Path, stopped: &Receiver<()>, names: &Receiver<String>, report: &dyn Fn(Progress)) -> End {
+    /// How much is read at a time, in samples.
+    const STEP: usize = 10 * SAMPLE_RATE as usize;
+    let mut recording = match Recording::open(path) {
+        Ok(recording) => recording,
+        Err(reason) => return End::Unreadable(format!("{}: {reason}", path.display())),
+    };
+    let mut page = match Page::import(plan, clock, path) {
+        Ok(page) => page,
+        Err(e) => return End::Disk(format!("{}: {e}", plan.folder.display())),
+    };
+    report(Progress::Began(page.path.clone(), parse(&page.title)));
+    let model = match model_of(plan) {
+        Ok(model) => model,
+        Err(reason) => return page.discard(End::Damaged(reason)),
+    };
+    let printer = printer_of(plan);
+    page.knows_voices = printer.is_some();
+    // Nobody waits for the next word, so each sentence is read only once, when it is complete
+    let mut text = Transcription::new(&model, &[plan.voice.code], DEFAULT_BEAM);
+    let mut sound = Sound::default();
+    // The voices are nearly as much work as the words, so they are told apart at the same time. What was said without a pause
+    // stays together, as it makes one line
+    let (to_print, waiting) = sync_channel::<Vec<(Phrase, Vec<f32>)>>(20);
+    let (printed, ready) = channel();
+    let print = move || {
+        for said in waiting {
+            let with_print = |(mut phrase, sound): (Phrase, Vec<f32>)| {
+                phrase.voice.print = printer.as_ref().and_then(|p| p.print(&sound));
+                (Others, phrase)
+            };
+            let _ = printed.send(said.into_iter().map(with_print).collect::<Vec<_>>());
+        }
+    };
+    let printing = std::thread::Builder::new().name("voices".into()).spawn(print).expect("a thread for the voices");
+    let (mut is_end, mut problem) = (false, None);
+    while !is_end {
+        let mut samples = vec![];
+        while samples.len() < STEP && !is_end {
+            match recording.read() {
+                Ok(Some(more)) => samples.extend(more),
+                Ok(None) => is_end = true,
+                Err(reason) => (is_end, problem) = (true, Some(reason)),
+            }
+        }
+        is_end |= stopped.try_recv() == Err(TryRecvError::Disconnected);
+        sound.push(&samples);
+        text.push(&samples);
+        if is_end {
+            text.finish();
+        }
+        for words in text.by_ref() {
+            let with_sound = |phrase: Phrase| {
+                let Piece { start, seconds, .. } = phrase.voice;
+                (phrase, sound.between(start, start + seconds).to_vec())
+            };
+            let _ = to_print.send(phrases(words, page.knows_voices, |_, _| None, |time| time).into_iter().map(with_sound).collect());
+        }
+        page.write(ready.try_iter().flatten().collect(), report);
+        report(Progress::Read(text.duration(), recording.length));
+        for name in names.try_iter() {
+            report(Progress::Renamed(page.rename(&name)));
+        }
+    }
+    drop(to_print);
+    page.write(ready.iter().flatten().collect(), report);
+    if printing.join().is_err() {
+        problem = Some("the voices failed".into()); // and the phrases after that are lost
+    }
+    let end = page.finish();
+    let Some(reason) = problem else { return end };
+    let reason = format!("{}: {reason}", path.display());
+    eprintln!("{reason}");
+    match end {
+        End::Saved(path) => End::Broken(path),
+        End::Silent => End::Unreadable(reason),
+        end => end,
+    }
+}
+
 /// Writes a meeting from recordings, as fast as it can. For tests and measurements.
 pub fn write_recordings(plan: &Plan, report: &dyn Fn(Progress)) -> Result<End, String> {
     const STEP: usize = SAMPLE_RATE as usize / 20;
@@ -239,6 +345,10 @@ fn model_of(plan: &Plan) -> Result<Models, String> {
     }
 }
 
+fn printer_of(plan: &Plan) -> Option<VoicePrinter> {
+    plan.voices.as_ref().and_then(|path| VoicePrinter::load(path).inspect_err(|e| eprintln!("voices: {e}")).ok())
+}
+
 /// Makes the text of a meeting out of its sound.
 struct Minutes<'m> {
     tracks: [Track<'m>; 2],
@@ -252,7 +362,7 @@ struct Minutes<'m> {
 
 impl<'m> Minutes<'m> {
     fn new(plan: &Plan, model: &'m Models, mut page: Page) -> Minutes<'m> {
-        let printer = plan.voices.as_ref().and_then(|path| VoicePrinter::load(path).inspect_err(|e| eprintln!("voices: {e}")).ok());
+        let printer = printer_of(plan);
         page.knows_voices = printer.is_some();
         let slowness = Rc::new(Cell::new(1.0));
         let track = |printer| {
@@ -356,7 +466,8 @@ impl Track<'_> {
         for event in events {
             match event {
                 Event::Commit(words) => {
-                    said.extend(self.phrases(words));
+                    let print = |from, to| self.printer.as_ref()?.print(self.sound.between(from, to));
+                    said.extend(phrases(words, self.printer.is_some(), print, |time| self.timeline.when(time)));
                     self.open.clear();
                 }
                 Event::Partial { open, tail } => self.open = open.into_iter().chain(tail).map(|word| self.timed(word)).collect(),
@@ -366,22 +477,8 @@ impl Track<'_> {
         said
     }
 
-    /// Two people can be in one sentence of the engine, so it is cut wherever another may have begun.
-    fn phrases(&self, words: Vec<Word>) -> Vec<Phrase> {
-        let mut phrases: Vec<Phrase> = vec![];
-        for words in if self.printer.is_some() { cut(words) } else { vec![words] } {
-            let (Some(first), Some(last)) = (words.first(), words.last()) else { continue };
-            let (from, to) = (first.start, last.end.max(first.start));
-            let print = self.printer.as_ref().and_then(|p| p.print(self.sound.between(from, to)));
-            let voice = Piece { print, seconds: to - from, start: self.timeline.when(from) };
-            phrases.push(Phrase { words: words.into_iter().map(|word| self.timed(word)).collect(), voice, goes_on: !phrases.is_empty() });
-        }
-        phrases
-    }
-
-    fn timed(&self, mut word: Word) -> Word {
-        (word.start, word.end) = (self.timeline.when(word.start), self.timeline.when(word.end));
-        word
+    fn timed(&self, word: Word) -> Word {
+        timed(word, &|time| self.timeline.when(time))
     }
 
     /// Everything said before this is final.
@@ -393,6 +490,24 @@ impl Track<'_> {
         let now = now as f32;
         self.open.first().map_or(now - DELAY, |open| open.start.clamp(now - LONGEST, now))
     }
+}
+
+/// Two people can be in one sentence of the engine, so with voices it is cut wherever another may have begun. `print` is
+/// told from when to when. `when`: the time in the meeting, of one of the engine.
+fn phrases(words: Vec<Word>, voices: bool, print: impl Fn(f32, f32) -> Option<Print>, when: impl Fn(f32) -> f32) -> Vec<Phrase> {
+    let mut phrases: Vec<Phrase> = vec![];
+    for words in if voices { cut(words) } else { vec![words] } {
+        let (Some(first), Some(last)) = (words.first(), words.last()) else { continue };
+        let (from, to) = (first.start, last.end.max(first.start));
+        let voice = Piece { print: print(from, to), seconds: to - from, start: when(from) };
+        phrases.push(Phrase { words: words.into_iter().map(|word| timed(word, &when)).collect(), voice, goes_on: !phrases.is_empty() });
+    }
+    phrases
+}
+
+fn timed(mut word: Word, when: &impl Fn(f32) -> f32) -> Word {
+    (word.start, word.end) = (when(word.start), when(word.end));
+    word
 }
 
 /// After every pause, and after every . ? or !
@@ -700,24 +815,43 @@ impl Page {
             Some(path) => Page::go_on(path, clock, plan.voice.name, &plan.draft),
             None => Page::new(&plan.folder, clock, plan.voice.name, &plan.draft),
         }
-        .map(|page| Page { people: plan.people.clone(), known: plan.people.known(plan.onto.as_deref()), ..page })
+        .map(|page| page.with_people(plan))
+    }
+
+    fn with_people(self, plan: &Plan) -> Page {
+        Page { people: plan.people.clone(), known: plan.people.known(plan.onto.as_deref()), ..self }
     }
 
     fn new(folder: &Path, clock: LocalTime, language: &str, draft: &Path) -> io::Result<Page> {
-        std::fs::create_dir_all(folder)?;
         let LocalTime { year, month, day, hour, minute, .. } = clock;
-        let date = format!("{year}-{month:02}-{day:02}");
+        let (path, file) = Page::create(folder, &format!("{year}-{month:02}-{day:02} {hour:02}.{minute:02} meeting"))?;
+        Ok(Page::begin(path, file, clock, String::new(), heading(&clock, language, true), draft))
+    }
+
+    /// The text of a recording has its name, and the times in it count from the beginning.
+    fn import(plan: &Plan, clock: LocalTime, recording: &Path) -> io::Result<Page> {
+        recover(&plan.draft);
+        let text = |part: Option<&std::ffi::OsStr>| part.unwrap_or_default().to_string_lossy().into_owned();
+        let name = file_name(&text(recording.file_stem())).unwrap_or("Recording".into());
+        let (path, file) = Page::create(&plan.folder, &name)?;
+        let heading = heading_of_import(&clock, plan.voice.name, &text(recording.file_name()));
+        let from_zero = LocalTime { hour: 0, minute: 0, second: 0, ..clock };
+        Ok(Page::begin(path, file, from_zero, String::new(), heading, &plan.draft).with_people(plan))
+    }
+
+    /// A new file, with a number after the name if there is one already.
+    fn create(folder: &Path, name: &str) -> io::Result<(PathBuf, File)> {
+        std::fs::create_dir_all(folder)?;
         let mut number = 1;
-        let (path, file) = loop {
+        loop {
             let again = if number == 1 { String::new() } else { format!(" ({number})") };
-            let path = folder.join(format!("{date} {hour:02}.{minute:02} meeting{again}.txt"));
+            let path = folder.join(format!("{name}{again}.txt"));
             match OpenOptions::new().append(true).create_new(true).open(&path) {
-                Ok(file) => break (path, file),
+                Ok(file) => return Ok((path, file)),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && number < 100 => number += 1,
                 Err(e) => return Err(e),
             }
-        };
-        Ok(Page::begin(path, file, clock, String::new(), heading(&clock, language, true), draft))
+        }
     }
 
     /// Goes on in the text of an earlier meeting.
@@ -1278,6 +1412,39 @@ mod tests {
     }
 
     #[test]
+    fn the_text_of_a_recording_has_its_name_and_times() {
+        let temporary = tempfile::tempdir().unwrap();
+        let plan = plan(temporary.path(), temporary.path().join("meetings"));
+        let clock = LocalTime { year: 2026, month: 3, day: 9, hour: 10, minute: 2, second: 14 };
+        for name in ["Call: Sara?", "Call: Sara? (2)"] {
+            let mut page = Page::import(&plan, clock, Path::new("/music/Call: Sara?.m4a")).unwrap();
+            page.write(vec![(Others, phrase(3725.4, "Hello."))], &|_| {});
+            let End::Saved(path) = page.finish() else { panic!("not saved") };
+            assert_eq!(path, plan.folder.join(format!("{}.txt", name.replace(": ", ". ").replace('?', ""))));
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(text, "Recording imported on 2026-03-09 at 10:02, in English, from Call: Sara?.m4a\n\n[01:02:05] Others: Hello.\n");
+        }
+        let all = crate::transcripts::list(&plan.folder);
+        assert_eq!(all.iter().map(|m| m.latest.as_str()).collect::<Vec<_>>(), ["2026-03-09 10:02"; 2]);
+    }
+
+    /// Without any models.
+    fn plan(temporary: &Path, folder: PathBuf) -> Plan {
+        let nowhere = || temporary.join("nothing");
+        Plan {
+            sources: [Source::Recording(nowhere()), Source::Recording(nowhere())],
+            voice: crate::voices::Language::new("en", "").voice().unwrap(),
+            model: nowhere(),
+            detector: nowhere(),
+            voices: None,
+            folder,
+            onto: None,
+            draft: temporary.join("draft.json"),
+            people: People::default(),
+        }
+    }
+
+    #[test]
     fn hurries_only_when_it_is_behind() {
         assert_eq!([0.0, 0.3, 1.5, 60.0].map(slowness), [1.0, 1.0, 2.0, 4.0]);
     }
@@ -1286,17 +1453,7 @@ mod tests {
     fn a_meeting_that_can_not_begin_says_why() {
         let temporary = tempfile::tempdir().unwrap();
         let nowhere = || temporary.path().join("nothing");
-        let plan = |folder: PathBuf| Plan {
-            sources: [Source::Recording(nowhere()), Source::Recording(nowhere())],
-            voice: crate::voices::Language::new("en", "").voice().unwrap(),
-            model: nowhere(),
-            detector: nowhere(),
-            voices: None,
-            folder,
-            onto: None,
-            draft: temporary.path().join("draft.json"),
-            people: People::default(),
-        };
+        let plan = |folder: PathBuf| plan(temporary.path(), folder);
         let run = |plan| {
             let (send, receive) = channel();
             let meeting = Meeting::start(plan, move |p| drop(send.send(p)));
@@ -1307,6 +1464,12 @@ mod tests {
         let folder = temporary.path().join("meetings");
         assert!(matches!(run(plan(folder.clone())), End::Damaged(_)));
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        let import = |recording: PathBuf| {
+            let (send, receive) = channel();
+            let _meeting = Meeting::import(plan(folder.clone()), recording, move |p| drop(send.send(p)));
+            receive.iter().collect::<Vec<_>>()
+        };
+        assert!(matches!(import(nowhere())[..], [Progress::Ended(End::Unreadable(_))]));
         let file = temporary.path().join("a file");
         std::fs::write(&file, "").unwrap();
         assert!(matches!(run(plan(file)), End::Disk(_)));

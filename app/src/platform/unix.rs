@@ -59,6 +59,11 @@ pub fn write_private(file: &Path, content: &[u8]) -> std::io::Result<()> {
     std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)?.write_all(content)
 }
 
+/// Asks the user for a file. Not needed yet: the window with the meetings is on Windows only.
+pub fn choose_recording(_owner: usize, _kinds: &[&str]) -> Option<PathBuf> {
+    None
+}
+
 /// What people call the place of `discard`.
 pub const BIN: &str = "Trash";
 

@@ -11,6 +11,7 @@ export struct SpeakerRow { name: string, said: string, new-name: string }
 export component MeetingsWindow inherits Window {
     // The next meeting, or the one that is being written
     in property <bool> in-meeting;
+    in property <bool> is-import;           // it is written from a recording
     in property <bool> is-ending;
     in property <bool> is-waiting;          // for its models
     in property <string> status;
@@ -20,6 +21,7 @@ export component MeetingsWindow inherits Window {
     callback language-changed(int);
     callback new-clicked();
     callback continue-clicked();
+    callback import-clicked();
     callback stop-clicked();
     callback cancel-clicked();
 
@@ -137,8 +139,12 @@ export component MeetingsWindow inherits Window {
                     enabled: root.chosen >= 0;
                     clicked => { root.continue-clicked(); }
                 }
-                if root.in-meeting: PlainButton { text: "Stop meeting"; is-main: true; enabled: !root.is-ending; clicked => { root.stop-clicked(); } }
+                if root.in-meeting: PlainButton { text: root.is-import ? "Stop import" : "Stop meeting"; is-main: true; enabled: !root.is-ending; clicked => { root.stop-clicked(); } }
                 if !root.in-meeting && root.is-waiting: PlainButton { text: "Cancel"; clicked => { root.cancel-clicked(); } }
+            }
+            if !root.in-meeting && !root.is-waiting: HorizontalLayout {
+                alignment: start;
+                PlainButton { text: "Import a recording"; clicked => { root.import-clicked(); } }
             }
             Text {
                 text: root.in-meeting || root.is-waiting ? root.status

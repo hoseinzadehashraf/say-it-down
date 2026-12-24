@@ -7,6 +7,7 @@ CHANGES
 **Write a meeting (Windows only for now).** Open **Meetings** in the settings or in the menu of the icon by the clock. Say It Down listens to your microphone and to what the speakers play, shows the text live, and writes it into a file in your Documents folder, with who says what.
 
 - Begin a new meeting, or continue an earlier one. All of them are in a list, and you can name them and export them as Markdown.
+- Import a recording, such as a voice message or what a meeting app has saved, and get its text much faster than it plays.
 - It remembers the voices of people that you name, and recognises them in the next meetings. Only numbers about the voices are kept, on your computer. **Remember voices** in the settings turns this off and deletes them.
 - It can translate the meeting live, next to the text, with OpenAI or a similar service. You need an account there, and the words are sent to it. This is off until you set it up. It also translates sentences that are still being said, which takes more requests: untick **Also unfinished sentences** if you don't want that. You choose whether the text file and the Markdown get the translation too.
 - If the app stops in the middle, the text is not lost.

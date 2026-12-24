@@ -16,6 +16,16 @@ const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 const BEFORE_DOWNLOAD: Duration = Duration::from_millis(900);
 /// A shorter hold is taken for a click by someone who does not know they must hold.
 const TAP: Duration = Duration::from_millis(400);
+/// What a meeting is written from, and where to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum What {
+    New,
+    /// Goes on in the text of an earlier one.
+    Onto(PathBuf),
+    /// A recording, into a new text.
+    Import(PathBuf),
+}
+
 /// How long the pill stays open when a meeting starts, or has a problem. It can last for hours.
 const MEETING_SHOWN: Duration = Duration::from_secs(8);
 
@@ -116,8 +126,7 @@ pub trait Devices {
     /// Reports back with `download_progress` and `voice_prints_downloaded`.
     fn download_voice_prints(&mut self);
     /// Reports back with `meeting_goes_on`.
-    /// `onto`: the text of an earlier meeting to go on in.
-    fn start_meeting(&mut self, voice: Voice, onto: Option<PathBuf>);
+    fn start_meeting(&mut self, voice: Voice, what: What);
     /// The rest is still written, and then `Progress::Ended` comes.
     fn stop_meeting(&mut self);
 
@@ -131,6 +140,8 @@ pub trait Devices {
 struct Meeting {
     voice: Voice,
     since: Duration,
+    /// Only of a recording: how much of it is written, and how long it is if that is known. In seconds.
+    read: Option<(f32, Option<f32>)>,
     /// Until when the pill stays open by itself.
     shown_until: Duration,
     ending: bool,
@@ -230,8 +241,7 @@ pub struct Controller<D: Devices> {
     meeting_language: Option<Language>,
     /// A meeting that starts once its models are downloaded.
     awaited: Option<Voice>,
-    /// The text in which that one goes on.
-    awaited_onto: Option<PathBuf>,
+    awaited_what: What,
     /// How much all of them are, also those that are there by now.
     awaited_size: u64,
     meeting: Option<Meeting>,
@@ -268,7 +278,7 @@ impl<D: Devices> Controller<D> {
             unwritten: String::new(),
             meeting_language: None,
             awaited: None,
-            awaited_onto: None,
+            awaited_what: What::New,
             awaited_size: 0,
             meeting: None,
             last_meeting: None,
@@ -399,8 +409,8 @@ impl<D: Devices> Controller<D> {
     /// The user began to hold the shortcut or the round button to talk.
     pub fn hold(&mut self, with_keys: bool) {
         if self.meeting.is_some() {
-            let view = View::new(Icon::Stop, "", "A meeting is being written", "Stop it first to dictate");
-            return self.tell(view, 4, None);
+            let what = if self.is_importing() { "A recording is being imported" } else { "A meeting is being written" };
+            return self.tell(View::new(Icon::Stop, "", what, "Stop it first to dictate"), 4, None);
         }
         self.holding_keys = with_keys;
         self.pressed_unready = !self.is_ready();
@@ -556,6 +566,11 @@ impl<D: Devices> Controller<D> {
         self.meeting.is_some()
     }
 
+    /// It is written from a recording.
+    pub fn is_importing(&self) -> bool {
+        self.meeting.as_ref().is_some_and(|m| m.read.is_some())
+    }
+
     /// It may have opened its file already, and has not said which one it is.
     pub fn is_meeting_starting(&self) -> bool {
         self.meeting.as_ref().is_some_and(|m| m.path.is_none())
@@ -573,6 +588,15 @@ impl<D: Devices> Controller<D> {
 
     /// A new one, or one that goes on in the text of an earlier one. If models are missing, it starts once they are there.
     pub fn start_meeting(&mut self, onto: Option<PathBuf>) {
+        self.start(onto.map_or(What::New, What::Onto));
+    }
+
+    /// Writes a recording, in the language of meetings.
+    pub fn import(&mut self, recording: PathBuf) {
+        self.start(What::Import(recording));
+    }
+
+    fn start(&mut self, what: What) {
         if self.meeting.is_some() || self.awaited.is_some() {
             return;
         }
@@ -596,7 +620,7 @@ impl<D: Devices> Controller<D> {
             self.devices.download_voice_prints();
         }
         self.awaited = Some(voice);
-        self.awaited_onto = onto;
+        self.awaited_what = what;
         self.awaited_size = 0;
         self.start_awaited();
     }
@@ -621,9 +645,11 @@ impl<D: Devices> Controller<D> {
         self.start_again = false;
         self.stop_listening();
         self.notice = None;
-        self.devices.start_meeting(voice.clone(), self.awaited_onto.take());
+        let what = std::mem::replace(&mut self.awaited_what, What::New);
+        let read = matches!(what, What::Import(_)).then_some((0.0, None));
+        self.devices.start_meeting(voice.clone(), what);
         let shown_until = self.now + MEETING_SHOWN;
-        let meeting = Meeting { voice, since: self.now, shown_until, ending: false, path: None, latest: String::new(), hears: [true; 2], saves: true };
+        let meeting = Meeting { voice, since: self.now, shown_until, read, ending: false, path: None, latest: String::new(), hears: [true; 2], saves: true };
         self.meeting = Some(meeting);
         if !self.devices.has_voice_prints() {
             let view = View::new(Icon::Alert, "", "Can't tell voices apart this time", "The download failed. All are “Others”.");
@@ -666,7 +692,8 @@ impl<D: Devices> Controller<D> {
 
     /// The user gave a meeting another name.
     pub fn meeting_renamed(&mut self, from: &Path, to: &Path) {
-        let paths = [self.meeting.as_mut().and_then(|m| m.path.as_mut()), self.last_meeting.as_mut(), self.awaited_onto.as_mut()];
+        let awaited = if let What::Onto(path) = &mut self.awaited_what { Some(path) } else { None };
+        let paths = [self.meeting.as_mut().and_then(|m| m.path.as_mut()), self.last_meeting.as_mut(), awaited];
         paths.into_iter().flatten().filter(|path| *path == from).for_each(|path| *path = to.into());
     }
 
@@ -692,6 +719,7 @@ impl<D: Devices> Controller<D> {
         match progress {
             Progress::Level(_) | Progress::Hearing(_) | Progress::Renamed(_) => {}
             Progress::Began(path, _) => meeting.path = Some(path),
+            Progress::Read(until, length) => meeting.read = Some((until, length)),
             Progress::Wrote(line) => meeting.latest = format!("{}: {}", line.name, line.text),
             Progress::Hears(side, works) => {
                 meeting.hears[side as usize] = works;
@@ -711,28 +739,52 @@ impl<D: Devices> Controller<D> {
             self.devices.stop_meeting(); // it failed: nobody needs the sound any more
         }
         let label = meeting.voice.label.clone();
+        let is_import = meeting.read.is_some();
         let (view, seconds, action) = match end {
             End::Saved(path) => {
-                let mut view = View::new(Icon::Check, &label, "The meeting is saved", name_of(&path));
+                let title = match (is_import, meeting.ending) {
+                    (false, _) => "The meeting is saved",
+                    (true, false) => "The recording is imported",
+                    (true, true) => "Imported until you stopped it",
+                };
+                let mut view = View::new(Icon::Check, &label, title, name_of(&path));
                 view.action = "Open";
                 self.last_meeting = Some(path);
                 (view, 30, Some(Action::ShowMeeting))
             }
             End::Broken(path) => {
-                let mut view = View::new(Icon::Alert, &label, "The meeting stopped unexpectedly", "Its text is saved. You can continue it.");
+                let (title, detail) = if is_import {
+                    ("Couldn't read all of the recording", "The text until there is saved.")
+                } else {
+                    ("The meeting stopped unexpectedly", "Its text is saved. You can continue it.")
+                };
+                let mut view = View::new(Icon::Alert, &label, title, detail);
                 (view.problem, view.action) = (true, "Open");
                 self.last_meeting = Some(path);
                 (view, 3600, Some(Action::ShowMeeting))
+            }
+            // Of speech in another language, the model often makes nothing at all
+            End::Silent if is_import => {
+                let detail = format!("Is it in {}? If not, choose its language first.", meeting.voice.name);
+                let mut view = View::new(Icon::Alert, &label, "No words found in the recording", detail);
+                view.problem = true;
+                (view, 20, None)
             }
             End::Silent => (View::new(Icon::Check, &label, "Nobody spoke", "There is no text to save"), 6, None),
             End::Damaged(reason) => {
                 eprintln!("{}: {reason}", meeting.voice.file);
                 if self.voice.as_ref().is_none_or(|v| v.file != meeting.voice.file) {
                     // The button only shows downloads for the keyboard's language
-                    let advice = "Start the meeting again to download it";
+                    let advice = if is_import { "Import the recording again to download it" } else { "Start the meeting again to download it" };
                     self.tell_of_download(&meeting.voice, (format!("{} model is damaged", meeting.voice.name), advice));
                 }
                 return self.model_is_damaged(meeting.voice);
+            }
+            End::Unreadable(reason) => {
+                eprintln!("{reason}");
+                let mut view = View::new(Icon::Alert, &label, "Couldn't read the recording", "It is damaged, or of a kind that isn't supported");
+                view.problem = true;
+                (view, 20, None)
             }
             End::Disk(reason) => {
                 eprintln!("meeting: {reason}");
@@ -747,18 +799,24 @@ impl<D: Devices> Controller<D> {
     fn meeting_view(&self, meeting: &Meeting) -> View {
         let label = &meeting.voice.label;
         if meeting.ending {
-            let mut view = View::new(Icon::Stop, label, "Finishing the meeting…", "");
-            (view.open, view.purpose) = (true, "Finishing the meeting");
+            let (title, purpose) = match meeting.read {
+                Some(_) => ("Stopping the import…", "Stopping the import"),
+                None => ("Finishing the meeting…", "Finishing the meeting"),
+            };
+            let mut view = View::new(Icon::Stop, label, title, "");
+            (view.open, view.purpose) = (true, purpose);
             return view;
         }
-        let seconds = (self.now - meeting.since).as_secs();
-        let time = match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
-            (0, minutes, seconds) => format!("{minutes}:{seconds:02}"),
-            (hours, minutes, seconds) => format!("{hours}:{minutes:02}:{seconds:02}"),
+        let title = match meeting.read {
+            None => format!("Writing, {}", clock((self.now - meeting.since).as_secs())),
+            Some((until, Some(length))) => format!("Importing, {} of {}", clock(until.min(length) as u64), clock(length as u64)),
+            Some((until, None)) => format!("Importing, {}", clock(until as u64)),
         };
         let latest = if meeting.latest.is_empty() { "Click to stop" } else { &meeting.latest };
-        let mut view = View::new(Icon::Stop, label, format!("Writing, {time}"), self.trouble(meeting).unwrap_or(latest));
-        (view.open, view.listening, view.purpose) = (self.now < meeting.shown_until, true, "Stop the meeting");
+        let mut view = View::new(Icon::Stop, label, title, self.trouble(meeting).unwrap_or(latest));
+        view.open = self.now < meeting.shown_until;
+        (view.listening, view.purpose) = if meeting.read.is_some() { (false, "Stop the import") } else { (true, "Stop the meeting") };
+        view.progress = meeting.read.and_then(|(until, length)| Some((until / length?).min(1.0)));
         view.action = if meeting.path.is_some() { "Open" } else { "" };
         view
     }
@@ -1039,7 +1097,8 @@ impl<D: Devices> Controller<D> {
 
         if let Some(voice) = &self.awaited {
             let (detail, progress) = self.awaited_progress(voice);
-            let mut view = View::new(Icon::Download, &voice.label, "Preparing the meeting", detail);
+            let title = if let What::Import(_) = self.awaited_what { "Preparing the import" } else { "Preparing the meeting" };
+            let mut view = View::new(Icon::Download, &voice.label, title, detail);
             (view.open, view.purpose, view.progress, view.action) = (true, "Downloading", Some(progress), "Cancel");
             return (view, Some(Action::CancelMeeting));
         }
@@ -1076,6 +1135,14 @@ impl<D: Devices> Controller<D> {
             return (View::new(Icon::Download, &label, format!("{} isn't downloaded yet", voice.name), "Click to download"), None);
         }
         (View::new(Icon::Mic, &label, voice.name, self.how_to_start()), None)
+    }
+}
+
+/// Such as "1:02:05", or "2:05".
+fn clock(seconds: u64) -> String {
+    match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
+        (0, minutes, seconds) => format!("{minutes}:{seconds:02}"),
+        (hours, minutes, seconds) => format!("{hours}:{minutes:02}:{seconds:02}"),
     }
 }
 
@@ -1171,8 +1238,12 @@ mod tests {
         fn open_typing_settings(&mut self) {
             self.note("typing settings");
         }
-        fn start_meeting(&mut self, voice: Voice, onto: Option<PathBuf>) {
-            self.note(format!("meeting on {}{}", voice.code, onto.map_or(String::new(), |path| format!(" in {}", path.display()))));
+        fn start_meeting(&mut self, voice: Voice, what: What) {
+            self.note(match what {
+                What::New => format!("meeting on {}", voice.code),
+                What::Onto(path) => format!("meeting on {} in {}", voice.code, path.display()),
+                What::Import(path) => format!("import {} {}", voice.code, path.display()),
+            });
         }
         fn stop_meeting(&mut self) {
             self.note("meeting off");
@@ -1524,6 +1595,44 @@ mod tests {
         assert_eq!((c.view().title.as_str(), c.view().problem, c.meeting_status().as_str()), ("The meeting stopped unexpectedly", true, ""));
         c.start_meeting(None);
         assert_eq!(log(&mut c), ["meeting off", "meeting on en"], "the next one is a new one");
+    }
+
+    #[test]
+    fn a_recording_is_imported() {
+        let mut c = ready(true);
+        c.devices.no_voice_prints = true;
+        c.import("a.mp3".into());
+        assert_eq!(c.view().title, "Preparing the import");
+        c.devices.no_voice_prints = false;
+        c.voice_prints_downloaded(Ok(()));
+        assert_eq!(log(&mut c), ["download voice prints", "import en a.mp3"]);
+        assert_eq!((c.meeting_status().as_str(), c.view().listening), ("Importing, 0:00", false));
+        c.meeting_goes_on(Progress::Began("a.txt".into(), vec![]));
+        c.meeting_goes_on(Progress::Read(75.0, Some(3000.0)));
+        assert_eq!((c.meeting_status().as_str(), c.view().progress), ("Importing, 1:15 of 50:00", Some(0.025)));
+        c.hold(true);
+        assert_eq!(c.view().title, "A recording is being imported");
+        c.meeting_goes_on(Progress::Read(3000.04, Some(3000.0)));
+        assert_eq!(c.meeting_status(), "Importing, 50:00 of 50:00");
+        c.meeting_goes_on(Progress::Ended(End::Saved("a.txt".into())));
+        assert_eq!((c.view().title.as_str(), c.view().detail.as_str()), ("The recording is imported", "a"));
+
+        for (end, title) in [
+            (End::Saved("a.txt".into()), "Imported until you stopped it"),
+            (End::Broken("a.txt".into()), "Couldn't read all of the recording"),
+            (End::Unreadable("no".into()), "Couldn't read the recording"),
+            (End::Silent, "No words found in the recording"),
+        ] {
+            c.import("a.mp3".into());
+            c.stop_meeting();
+            assert_eq!(c.view().title, "Stopping the import…");
+            c.meeting_goes_on(Progress::Ended(end));
+            assert_eq!(c.view().title, title);
+        }
+        assert_eq!(c.view().detail, "Is it in English? If not, choose its language first.");
+        log(&mut c);
+        c.start_meeting(None);
+        assert_eq!((log(&mut c), c.meeting_status().as_str()), (vec!["meeting on en".to_string()], "Writing, 0:00"), "the next one is a meeting");
     }
 
     #[test]

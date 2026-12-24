@@ -6,6 +6,7 @@ pub mod meeting;
 pub mod models;
 pub mod people;
 pub mod platform;
+pub mod recording;
 pub mod settings;
 pub mod speakers;
 pub mod speech;

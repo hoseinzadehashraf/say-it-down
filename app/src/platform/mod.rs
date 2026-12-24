@@ -14,7 +14,7 @@ pub use linux::*;
 #[cfg(target_os = "macos")]
 pub use macos::*;
 #[cfg(unix)]
-pub use unix::{BIN, discard, documents_folder, local_time, open_file, open_page, protect, unprotect, write_private};
+pub use unix::{BIN, choose_recording, discard, documents_folder, local_time, open_file, open_page, protect, unprotect, write_private};
 #[cfg(windows)]
 pub use windows::*;
 

@@ -1,7 +1,7 @@
 //! The windows, and what connects them and the devices to the controller. All of it runs on the main thread.
 
 use crate::audio::{Microphone, Sound, Source, loudness};
-use crate::controller::{Blocked, Controller, Devices, Icon, Shortcut, View};
+use crate::controller::{Blocked, Controller, Devices, Icon, Shortcut, View, What};
 use crate::meeting::{End, Meeting, Plan, Progress};
 use crate::models::{HuggingFace, ModelStore, Problem, Updated, VOICE_DETECTOR, VOICE_PRINTS, voice_prints};
 use crate::people::People;
@@ -61,6 +61,8 @@ enum News {
     Downloaded(Voice, Result<(), Problem>),
     VoicePrintsDownloaded(Result<(), Problem>),
     ShowMeeting(PathBuf),
+    /// The user chose a recording.
+    Import(PathBuf),
     /// All that are in the folder.
     Meetings(Vec<Saved>),
     /// The text of one, if it could be read.
@@ -189,12 +191,21 @@ impl Devices for Machine {
     fn blocked(&self) -> Option<Blocked> {
         self.typist.blocked()
     }
-    fn start_meeting(&mut self, voice: Voice, onto: Option<PathBuf>) {
+    fn start_meeting(&mut self, voice: Voice, what: What) {
         let (model, detector) = (self.store.path_of(voice.file), self.store.path_of(VOICE_DETECTOR));
         let voices = self.has_voice_prints().then(|| self.store.path_of(VOICE_PRINTS));
         let (sources, folder, draft) = (self.meeting_sources.clone(), self.meeting_folder.clone(), self.meeting_draft.clone());
+        let (onto, recording) = match what {
+            What::New => (None, None),
+            What::Onto(path) => (Some(path), None),
+            What::Import(path) => (None, Some(path)),
+        };
         let plan = Plan { sources, voice, model, detector, voices, folder, onto, draft, people: self.people.clone() };
-        self.meeting = Some(Meeting::start(plan, |progress| tell(News::Meeting(progress))));
+        let report = |progress| tell(News::Meeting(progress));
+        self.meeting = Some(match recording {
+            Some(recording) => Meeting::import(plan, recording, report),
+            None => Meeting::start(plan, report),
+        });
     }
     fn stop_meeting(&mut self) {
         if let Some(meeting) = &mut self.meeting {
@@ -465,6 +476,7 @@ impl App {
                 self.restarts.set(true);
                 return quit();
             }
+            News::Import(path) => return self.control(|c| c.import(path)),
             News::Meetings(all) => return self.meetings_listed(all),
             News::MeetingRead(path, lines) => return self.meeting_read(path, lines),
             News::Exported(path, result) => return self.exported(&path, result),
@@ -480,6 +492,7 @@ impl App {
         self.control(|c| match news {
             News::Level(_)
             | News::ShowMeeting(_)
+            | News::Import(_)
             | News::Meetings(_)
             | News::MeetingRead(..)
             | News::Exported(..)

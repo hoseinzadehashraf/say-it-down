@@ -174,49 +174,63 @@ pub fn read_wav(path: &std::path::Path) -> Result<Vec<f32>, String> {
 }
 
 /// To 16 kHz, through a low-pass filter so that higher sounds do not fold back into the voice.
-struct Resampler {
-    step: f64,
-    /// Place of the next output sample in `buffer`.
-    at: f64,
+pub struct Resampler {
+    /// Each output sample is `step / phases` samples after the one before: both without their common factor.
+    step: usize,
+    phases: usize,
+    /// Place of the next output sample in `buffer`, counted in phases.
+    at: usize,
     buffer: Vec<f32>,
-    cutoff: f64,
+    /// How many samples it needs on each side.
+    reach: usize,
+    /// For each phase, the weights of the samples around it. Worked out once, as that is most of the work.
+    weights: Vec<f32>,
 }
 
 impl Resampler {
     /// Zero crossings of the filter on each side.
     const WIDTH: f64 = 12.0;
 
-    fn new(rate: u32) -> Resampler {
-        let step = rate as f64 / SAMPLE_RATE as f64;
-        let cutoff = (1.0 / step).min(1.0) * if step > 1.0 { 0.94 } else { 1.0 };
-        let reach = (Self::WIDTH / cutoff).ceil();
-        Resampler { step, at: reach, buffer: vec![0.0; reach as usize], cutoff }
+    pub fn new(rate: u32) -> Resampler {
+        let common = greatest_common_divisor(rate, SAMPLE_RATE);
+        let (step, phases) = ((rate / common) as usize, (SAMPLE_RATE / common) as usize);
+        let cutoff = if rate > SAMPLE_RATE { 0.94 * SAMPLE_RATE as f64 / rate as f64 } else { 1.0 };
+        let reach = (Self::WIDTH / cutoff).ceil() as usize;
+        let weight = |phase: usize, i: usize| {
+            let x = (i as f64 - reach as f64 - phase as f64 / phases as f64) * cutoff;
+            if x.abs() >= Self::WIDTH {
+                return 0.0;
+            }
+            let angle = std::f64::consts::PI * x;
+            let sinc = if x == 0.0 { 1.0 } else { angle.sin() / angle };
+            let window = 0.5 + 0.5 * (angle / Self::WIDTH).cos();
+            (sinc * window * cutoff) as f32
+        };
+        let weights = if step == phases { vec![] } else { (0..phases).flat_map(|phase| (0..2 * reach + 2).map(move |i| weight(phase, i))).collect() };
+        Resampler { step, phases, at: reach * phases, buffer: vec![0.0; reach], reach, weights }
     }
 
-    fn push(&mut self, samples: &[f32], out: &mut Vec<f32>) {
-        if self.step == 1.0 {
+    pub fn push(&mut self, samples: &[f32], out: &mut Vec<f32>) {
+        if self.step == self.phases {
             out.extend_from_slice(samples);
             return;
         }
         self.buffer.extend_from_slice(samples);
-        let reach = Self::WIDTH / self.cutoff;
-        while self.at + reach < self.buffer.len() as f64 {
-            let (first, last) = ((self.at - reach).ceil().max(0.0) as usize, (self.at + reach).floor() as usize);
-            let mut sum = 0.0;
-            for i in first..=last {
-                let x = (i as f64 - self.at) * self.cutoff;
-                let angle = std::f64::consts::PI * x;
-                let sinc = if x == 0.0 { 1.0 } else { angle.sin() / angle };
-                let window = 0.5 + 0.5 * (angle / Self::WIDTH).cos();
-                sum += self.buffer[i] as f64 * sinc * window;
-            }
-            out.push((sum * self.cutoff) as f32);
+        let size = 2 * self.reach + 2;
+        while self.at / self.phases + self.reach + 1 < self.buffer.len() {
+            let sound = &self.buffer[self.at / self.phases - self.reach..][..size];
+            let weights = &self.weights[self.at % self.phases * size..][..size];
+            out.push(sound.iter().zip(weights).map(|(s, w)| s * w).sum());
             self.at += self.step;
         }
-        let used = ((self.at - reach).floor().max(0.0) as usize).min(self.buffer.len());
+        let used = (self.at / self.phases - self.reach).min(self.buffer.len());
         self.buffer.drain(..used);
-        self.at -= used as f64;
+        self.at -= used * self.phases;
     }
+}
+
+fn greatest_common_divisor(a: u32, b: u32) -> u32 {
+    if b == 0 { a } else { greatest_common_divisor(b, a % b) }
 }
 
 /// From 0 to 1. Speech is mostly between -50 and -15 dB.

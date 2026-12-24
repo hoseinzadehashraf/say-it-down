@@ -52,6 +52,7 @@ pub struct Saved {
 }
 
 const BEGAN: &str = "Meeting on ";
+const IMPORTED: &str = "Recording imported on ";
 const CONTINUED: &str = "Continued on ";
 /// Before the translation of the line above.
 const TRANSLATION: &str = "    → ";
@@ -63,9 +64,14 @@ pub fn heading(clock: &LocalTime, language: &str, is_new: bool) -> String {
     format!("{what}{year}-{month:02}-{day:02} at {hour:02}:{minute:02}, in {language}")
 }
 
+/// Above the lines of a recording, whose times count from its beginning.
+pub fn heading_of_import(clock: &LocalTime, language: &str, file: &str) -> String {
+    heading(clock, language, true).replacen(BEGAN, IMPORTED, 1) + ", from " + file
+}
+
 /// Of a heading: "2026-03-09 10:02".
 fn date_of(line: &str) -> Option<String> {
-    let rest = line.strip_prefix(BEGAN).or(line.strip_prefix(CONTINUED))?;
+    let rest = [BEGAN, CONTINUED, IMPORTED].iter().find_map(|what| line.strip_prefix(what))?;
     let (date, time) = (rest.get(..10)?, rest.get(10..)?.strip_prefix(" at ")?.get(..5)?);
     let is_date = date.chars().all(|c| c.is_ascii_digit() || c == '-') && time.chars().all(|c| c.is_ascii_digit() || c == ':');
     is_date.then(|| format!("{date} {time}"))
@@ -174,7 +180,7 @@ pub fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
 }
 
 /// What every system accepts as the name of a file.
-fn file_name(name: &str) -> Option<String> {
+pub fn file_name(name: &str) -> Option<String> {
     let allowed = |c: char| match c {
         ':' => '.',
         '/' | '\\' | '|' => '-',

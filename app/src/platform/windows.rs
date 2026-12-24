@@ -506,6 +506,44 @@ pub fn discard(path: &Path) -> std::io::Result<()> {
     if code == 0 && what.fAnyOperationsAborted == 0 { Ok(()) } else { Err(std::io::Error::other(format!("not deleted, code {code}"))) }
 }
 
+/// Asks the user for a file with one of these `kinds`, the ends of their names. `owner`: our window, which waits so long.
+/// None if they cancelled it.
+pub fn choose_recording(owner: usize, kinds: &[&str]) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    use windows_sys::Win32::UI::Controls::Dialogs::*;
+    // Pairs of a name and what it allows, and an empty one at the end
+    let kinds = kinds.iter().map(|kind| format!("*.{kind}")).collect::<Vec<_>>().join(";");
+    let filter = wide(&format!("Recordings and videos\0{kinds}\0All files\0*.*\0"));
+    let title = wide("Import a recording");
+    let mut path = vec![0u16; 32_768];
+    let owner = owner as HWND;
+    let mut what = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: if process_of(owner) == std::process::id() { owner } else { null_mut() },
+        lpstrFilter: filter.as_ptr(),
+        lpstrFile: path.as_mut_ptr(),
+        nMaxFile: path.len() as u32,
+        lpstrTitle: title.as_ptr(),
+        Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR,
+        ..unsafe { std::mem::zeroed() }
+    };
+    let chosen = unsafe {
+        // The dialog shows folders with parts of other programs, which need this
+        let has_com = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) >= 0;
+        let chosen = GetOpenFileNameW(&mut what) != 0;
+        if !chosen && CommDlgExtendedError() != 0 {
+            eprintln!("choosing a file: error {}", CommDlgExtendedError());
+        }
+        if has_com {
+            CoUninitialize();
+        }
+        chosen
+    };
+    let length = path.iter().position(|c| *c == 0).unwrap_or(0);
+    (chosen && length > 0).then(|| std::ffi::OsString::from_wide(&path[..length]).into())
+}
+
 fn open(address: &str) {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     unsafe { ShellExecuteW(null_mut(), null(), wide(address).as_ptr(), null(), null(), SW_SHOWNORMAL) };
