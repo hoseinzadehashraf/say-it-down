@@ -28,6 +28,23 @@ pub fn open_file(path: &Path) {
     let _ = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" }).arg(path).spawn();
 }
 
+/// Only the rights of the file protect it here: see `write_private`.
+pub fn protect(secret: &[u8]) -> std::io::Result<Vec<u8>> {
+    Ok(secret.into())
+}
+
+pub fn unprotect(secret: &[u8]) -> Option<Vec<u8>> {
+    Some(secret.into())
+}
+
+/// Nobody else on this computer can read the file.
+pub fn write_private(file: &Path, content: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = std::fs::remove_file(file); // it may have other rights
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)?.write_all(content)
+}
+
 /// What people call the place of `discard`.
 pub const BIN: &str = "Trash";
 

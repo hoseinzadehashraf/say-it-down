@@ -9,6 +9,7 @@ use crate::platform::{self, Area, Press};
 use crate::settings::{Folder, Place, Settings};
 use crate::speech::{Dictation, Heard, load_model};
 use crate::transcripts::{Line, Saved, recover};
+use crate::translate::{Outcome, Service};
 use crate::typist::Typist;
 use crate::voiceprint::VoicePrinter;
 use crate::voices::{self, Language, Voice};
@@ -32,11 +33,13 @@ macro_rules! forward {
 }
 
 mod meetings;
+mod translation;
 
 /// The file with the voices of people.
 const VOICES: &str = "voices.json";
 
 use meetings::Meetings;
+use translation::Translation;
 
 const TICK: Duration = Duration::from_millis(150);
 /// With push to talk, moving the mouse this soon after pressing drags the button; later, the user is talking.
@@ -63,6 +66,9 @@ enum News {
     MeetingRead(PathBuf, Option<Vec<Line>>),
     Exported(PathBuf, Result<PathBuf, String>),
     Deleted(PathBuf, Result<(), String>),
+    Translation(Outcome),
+    /// The user wants this service, which translated something as a trial, or did not.
+    ServiceTried(Service, Result<(), String>),
     UpdatesChecked(bool, Result<Updated, Problem>),
     Press(Press),
 }
@@ -208,6 +214,7 @@ struct App {
     has_meetings: bool,
     meetings: Meetings,
     people: People,
+    translation: Translation,
     folder: Folder,
     settings: RefCell<Settings>,
     startup: platform::Startup,
@@ -305,6 +312,7 @@ pub fn run(test: Option<Test>) -> Result<(), slint::PlatformError> {
         has_meetings,
         meetings: Meetings::default(),
         people,
+        translation: Translation::new(&folder.0),
         folder,
         settings: RefCell::new(settings),
         startup,
@@ -415,6 +423,8 @@ impl App {
             News::MeetingRead(path, lines) => return self.meeting_read(path, lines),
             News::Exported(path, result) => return self.exported(&path, result),
             News::Deleted(path, result) => return self.deleted(&path, result),
+            News::Translation(outcome) => return self.translated(outcome),
+            News::ServiceTried(service, result) => return self.service_tried(service, result),
             News::Meeting(progress) => {
                 self.meeting_goes_on(&progress);
                 return self.control(|c| c.meeting_goes_on(progress));
@@ -422,7 +432,15 @@ impl App {
             _ => {}
         }
         self.control(|c| match news {
-            News::Level(_) | News::ShowMeeting(_) | News::Meetings(_) | News::MeetingRead(..) | News::Exported(..) | News::Deleted(..) | News::Meeting(_) => {}
+            News::Level(_)
+            | News::ShowMeeting(_)
+            | News::Meetings(_)
+            | News::MeetingRead(..)
+            | News::Exported(..)
+            | News::Deleted(..)
+            | News::Translation(_)
+            | News::ServiceTried(..)
+            | News::Meeting(_) => {}
             News::VoicePrintsDownloaded(result) => c.voice_prints_downloaded(result),
             News::MicrophoneStopped(problem) => c.microphone_stopped(problem),
             News::Heard(heard) => c.heard(heard),

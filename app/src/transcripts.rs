@@ -53,6 +53,8 @@ pub struct Saved {
 
 const BEGAN: &str = "Meeting on ";
 const CONTINUED: &str = "Continued on ";
+/// Before the translation of the line above.
+const TRANSLATION: &str = "    → ";
 
 /// Above the lines of a meeting, or of what was added to it later.
 pub fn heading(clock: &LocalTime, language: &str, is_new: bool) -> String {
@@ -81,7 +83,8 @@ pub fn parse(text: &str) -> Vec<Line> {
         Some((time, name, text)) => Line { time: time.into(), name: name.into(), text: text.into() },
         None => Line { text: line.into(), ..Line::default() },
     };
-    text.trim_start_matches('\u{feff}').lines().map(str::trim_end).filter(|l| !l.is_empty()).map(line).collect()
+    let is_text = |line: &&str| !line.is_empty() && !line.starts_with(TRANSLATION);
+    text.trim_start_matches('\u{feff}').lines().map(str::trim_end).filter(is_text).map(line).collect()
 }
 
 pub fn read(path: &Path) -> io::Result<Vec<Line>> {
@@ -133,6 +136,27 @@ pub fn name_speakers(path: &Path, names: &[(String, String)]) -> io::Result<()> 
     save(path, lines.join("\n").as_bytes())
 }
 
+/// Puts translations into the text of a meeting, each below its line, or takes them all out with None. What has none now
+/// keeps the one it had.
+pub fn put_translations(path: &Path, translation: Option<&dyn Fn(&str) -> Option<String>>) -> io::Result<()> {
+    let text = std::fs::read_to_string(path)?;
+    let mut lines: Vec<String> = vec![];
+    let mut has_new = false;
+    for line in text.split('\n') {
+        if line.starts_with(TRANSLATION) && (has_new || translation.is_none()) {
+            continue;
+        }
+        lines.push(line.into());
+        let (bare, end) = line.strip_suffix('\r').map_or((line, ""), |bare| (bare, "\r"));
+        // As `parse` reads it
+        let new = split(bare.trim_end()).and_then(|(_, _, said)| translation?(said));
+        has_new = new.is_some();
+        lines.extend(new.map(|new| format!("{TRANSLATION}{new}{end}")));
+    }
+    let new = lines.join("\n");
+    if new == text { Ok(()) } else { save(path, new.as_bytes()) }
+}
+
 /// Gives a meeting another name. Returns its new path, or what to tell the user.
 pub fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
     let name = file_name(name).ok_or("Write a name first")?;
@@ -168,10 +192,13 @@ fn file_name(name: &str) -> Option<String> {
     if name.is_empty() { None } else { Some(if is_device { format!("Meeting {name}") } else { name.into() }) }
 }
 
+/// A language, and how a line is in it, if that is known.
+pub type Translated<'a> = (&'a str, &'a dyn Fn(&str) -> Option<String>);
+
 /// Writes the meeting as Markdown, next to its text. A file that the user may have changed is not replaced.
-pub fn export(path: &Path) -> io::Result<PathBuf> {
+pub fn export(path: &Path, translated: Option<Translated>) -> io::Result<PathBuf> {
     let name = name_of(path);
-    let text = markdown(&name, &read(path)?);
+    let text = markdown(&name, &read(path)?, translated);
     let mut number = 1;
     loop {
         let again = if number == 1 { String::new() } else { format!(" ({number})") };
@@ -185,7 +212,7 @@ pub fn export(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-fn markdown(name: &str, lines: &[Line]) -> String {
+fn markdown(name: &str, lines: &[Line], translated: Option<Translated>) -> String {
     let plain = |text: &str| {
         let mut out = String::new();
         for c in text.chars() {
@@ -199,10 +226,15 @@ fn markdown(name: &str, lines: &[Line]) -> String {
     let mut out = format!("# {}\n", plain(name));
     for (i, line) in lines.iter().enumerate() {
         out += &match line {
-            line if !line.time.is_empty() => format!("\n**{}** ({}): {}\n", plain(&line.name), line.time, plain(&line.text)),
+            line if !line.time.is_empty() => {
+                let translation = translated.and_then(|(_, of)| of(&line.text)).map_or(String::new(), |t| format!("\n> {}\n", plain(&t)));
+                format!("\n**{}** ({}): {}\n{translation}", plain(&line.name), line.time, plain(&line.text))
+            }
             line if i == 0 && line.is_heading() => {
                 let people: Vec<String> = speakers(lines).iter().map(|s| plain(&s.name)).collect();
-                format!("\n{}  \nPeople: {}\n", line.text, people.join(", "))
+                let has_any = |t: &Translated| lines.iter().any(|l| !l.time.is_empty() && t.1(&l.text).is_some());
+                let into = translated.filter(has_any).map_or(String::new(), |t| format!("  \nTranslated by a machine into {}", t.0));
+                format!("\n{}  \nPeople: {}{into}\n", line.text, people.join(", "))
             }
             line if line.is_heading() => format!("\n## {}\n", line.text),
             // The user's own
@@ -226,6 +258,12 @@ impl Draft {
     pub fn save(&self, file: &Path) -> io::Result<()> {
         save(file, &serde_json::to_vec(self)?)
     }
+}
+
+/// Whether this meeting still waits for its draft, after a crash or with a full disk. Its text must stay as long as it is
+/// until then: that tells whether the draft is in it.
+pub fn has_draft(file: &Path, path: &Path) -> bool {
+    std::fs::read(file).ok().and_then(|text| serde_json::from_slice::<Draft>(&text).ok()).is_some_and(|draft| draft.path == path)
 }
 
 /// After a crash in a meeting: puts the draft into its text. Returns that, if there is any.
@@ -350,15 +388,59 @@ mod tests {
     fn exports_markdown_and_replaces_nothing() {
         let folder = folder(&[("Q1_plan.txt", &TEXT.replace("Yes: now.", "Use *this* <b> #1"))]);
         let path = folder.path().join("Q1_plan.txt");
-        let first = export(&path).unwrap();
+        let first = export(&path, None).unwrap();
         assert_eq!(first, folder.path().join("Q1_plan.md"));
         let expected = "# Q1\\_plan\n\nMeeting on 2026-03-09 at 23:59, in English  \nPeople: Me, Speaker 1, Speaker 2\n\n**Me** (23:59:54): Shall we start?\n\n**Speaker 1** (00:00:02): Use \\*this\\* \\<b\\> \\#1\n\nmy note\n\n## Continued on 2026-03-10 at 09:00, in Persian\n\n**Speaker 2** (09:00:01): سلام\n";
         assert_eq!(std::fs::read_to_string(&first).unwrap(), expected);
-        assert_eq!(export(&path).unwrap(), first, "it is there already");
+        assert_eq!(export(&path, None).unwrap(), first, "it is there already");
         std::fs::write(&first, "changed by the user").unwrap();
-        assert_eq!(export(&path).unwrap(), folder.path().join("Q1_plan (2).md"));
+        assert_eq!(export(&path, None).unwrap(), folder.path().join("Q1_plan (2).md"));
         assert_eq!(std::fs::read_to_string(&first).unwrap(), "changed by the user");
-        assert!(export(&folder.path().join("gone.txt")).is_err());
+        assert!(export(&folder.path().join("gone.txt"), None).is_err());
+    }
+
+    #[test]
+    fn exports_the_translation_too() {
+        let of = |text: &str| (text == "Shall we start?").then(|| "Fangen *wir* an?".to_string());
+        let text = markdown("a", &parse(TEXT), Some(("German", &of)));
+        assert!(text.contains("People: Me, Speaker 1, Speaker 2  \nTranslated by a machine into German\n"), "{text}");
+        assert!(text.contains("**Me** (23:59:54): Shall we start?\n\n> Fangen \\*wir\\* an?\n\n**Speaker 1**"), "{text}");
+        assert_eq!(text.matches("\n> ").count(), 1);
+        let nothing = |_: &str| None;
+        assert_eq!(markdown("a", &parse(TEXT), Some(("German", &nothing))), markdown("a", &parse(TEXT), None));
+    }
+
+    #[test]
+    fn translations_go_into_the_text_and_out_again() {
+        let edited = TEXT.replace("start?", "start?  ");
+        assert_ne!(edited, TEXT);
+        for text in [TEXT.to_string(), edited, format!("\u{feff}{}", TEXT.replace('\n', "\r\n")), TEXT.trim_end().to_string()] {
+            let folder = folder(&[("a.txt", &text)]);
+            let path = folder.path().join("a.txt");
+            let now = || std::fs::read_to_string(&path).unwrap();
+            let german = |text: &str| match text {
+                "Shall we start?" => Some("Fangen wir an?".to_string()),
+                "سلام" => Some("Hallo".to_string()),
+                _ => None,
+            };
+            put_translations(&path, Some(&german)).unwrap();
+            let with = now();
+            assert!(
+                with.replace('\r', "").replace("?  ", "?").contains("[23:59:54] Me: Shall we start?\n    → Fangen wir an?\n[00:00:02] Speaker 1: Yes: now.\n")
+            );
+            assert_eq!((with.matches("→").count(), read(&path).unwrap()), (2, parse(TEXT)), "the lines are the same");
+            put_translations(&path, Some(&german)).unwrap();
+            assert_eq!(now(), with, "only once");
+
+            // Another language, of which only one line is there yet
+            let french = |text: &str| (text == "Shall we start?").then(|| "On commence ?".to_string());
+            put_translations(&path, Some(&french)).unwrap();
+            assert_eq!(now(), with.replace("Fangen wir an?", "On commence ?"));
+
+            name_speakers(&path, &[("Me".into(), "Sara".into())]).unwrap();
+            put_translations(&path, None).unwrap();
+            assert_eq!(now(), text.replace("Me:", "Sara:"), "as it was");
+        }
     }
 
     #[test]
@@ -370,10 +452,12 @@ mod tests {
         assert_eq!(recover(&file), None, "there was no crash");
 
         draft(&path, TEXT.len(), "[09:00:05] Me: And then\n");
+        assert!(has_draft(&file, &path) && !has_draft(&file, &folder.path().join("b.txt")));
         assert_eq!(recover(&file), Some(path.clone()));
         let whole = format!("{TEXT}[09:00:05] Me: And then\n");
         assert_eq!(read(&path).unwrap(), whole);
         assert_eq!((file.exists(), recover(&file)), (false, None), "only once");
+        assert!(!has_draft(&file, &path));
 
         // The words went into the text after the draft was kept
         draft(&path, TEXT.len(), "[09:00:05] Me: And\n");

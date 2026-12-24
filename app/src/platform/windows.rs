@@ -450,6 +450,40 @@ pub fn open_file(path: &Path) {
     open(&path.display().to_string());
 }
 
+/// Only this user of Windows can read it again, on this computer.
+pub fn protect(secret: &[u8]) -> std::io::Result<Vec<u8>> {
+    crypt(secret, true).ok_or_else(std::io::Error::last_os_error)
+}
+
+pub fn unprotect(secret: &[u8]) -> Option<Vec<u8>> {
+    crypt(secret, false)
+}
+
+fn crypt(from: &[u8], protects: bool) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData};
+    let from = CRYPT_INTEGER_BLOB { cbData: from.len() as u32, pbData: from.as_ptr() as *mut u8 };
+    let mut to = CRYPT_INTEGER_BLOB { cbData: 0, pbData: null_mut() };
+    unsafe {
+        let worked = if protects {
+            CryptProtectData(&from, null(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut to)
+        } else {
+            CryptUnprotectData(&from, null_mut(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut to)
+        };
+        if worked == 0 || to.pbData.is_null() {
+            return None;
+        }
+        let result = std::slice::from_raw_parts(to.pbData, to.cbData as usize).to_vec();
+        LocalFree(to.pbData.cast());
+        Some(result)
+    }
+}
+
+/// The content is protected already.
+pub fn write_private(file: &Path, content: &[u8]) -> std::io::Result<()> {
+    crate::models::save(file, content)
+}
+
 /// What people call the place of `discard`.
 pub const BIN: &str = "Recycle Bin";
 

@@ -1,10 +1,10 @@
-import { LineEdit, ListView, ScrollView } from "std-widgets.slint";
+import { CheckBox, LineEdit, ListView, ScrollView } from "std-widgets.slint";
 import { LanguageField } from "language.slint";
-import { PlainButton } from "settings.slint";
+import { PlainButton, Toggle } from "settings.slint";
 import { Theme } from "theme.slint";
 
 export struct MeetingItem { name: string, detail: string, live: bool }
-export struct TextRow { time: string, name: string, text: string, heading: bool, hearing: bool, right-to-left: bool }
+export struct TextRow { time: string, name: string, text: string, heading: bool, hearing: bool, right-to-left: bool, translation: string }
 export struct SpeakerRow { name: string, said: string, new-name: string }
 
 // All meetings, and the text of one of them: as it is written, or an earlier one
@@ -47,25 +47,59 @@ export component MeetingsWindow inherits Window {
     in property <string> bin: "Recycle Bin";
     callback closed();
 
+    // The translation, next to the text
+    in property <bool> translating;
+    in property <[string]> translate-languages: ["English"];
+    in-out property <int> translate-language;
+    in property <string> translate-status;
+    in property <bool> translate-trouble;
+    in property <bool> translation-right-to-left;
+    in property <int> untranslated;         // lines of an earlier meeting
+    in-out property <bool> translation-in-text;
+    in-out property <bool> translation-in-export;
+    callback translation-in-text-changed(bool);
+    callback translation-in-export-changed(bool);
+    pure callback find-translate-language(string) -> [int];
+    callback translate-toggled(bool);
+    callback translate-language-changed(int);
+    callback translate-rest-clicked();
+
+    // The service that translates
+    in-out property <bool> setting-up;
+    in-out property <string> service-address;
+    in-out property <string> service-key;
+    in-out property <string> service-model;
+    in property <bool> has-key;
+    in property <bool> is-trying;
+    in property <string> setup-message;
+    /// It is good news.
+    in property <bool> setup-worked;
+    callback set-up-clicked();
+    callback setup-closed();
+    callback try-service-clicked();
+    callback remove-key-clicked();
+
     // Goes along with the newest words, unless the user scrolls back
     in-out property <bool> follows: true;
     property <int> times-to-end;
     property <length> list-width: 320px;
 
-    public function to-top() { text.content-y = 0px; }
-    // The heights of the rows are only known once they were shown, so once is not enough
-    public function to-end() { root.times-to-end = 5; }
+    public function to-top() { root.times-to-end = 0; text.content-y = 0px; }
+    // The heights of the rows are only known once they were shown, and grow when their translation comes. So it stays at
+    // the end for half a minute, unless the user scrolls
+    public function to-end() { root.times-to-end = 300; }
 
     title: "Say It Down: meetings";
     icon: @image-url("icon-256.png");
     background: Theme.surface;
     default-font-size: 14px;
-    min-width: root.has-text ? 760px : root.list-width;
+    min-width: !root.has-text && !root.setting-up ? root.list-width : root.translating ? 960px : 760px;
     min-height: 440px;
     preferred-width: root.list-width;
     preferred-height: 560px;
     forward-focus: keys;
     changed naming => { keys.focus(); }
+    changed setting-up => { if (!root.setting-up) { keys.focus(); root.setup-closed(); } }
 
     Timer {
         interval: 100ms;
@@ -79,7 +113,7 @@ export component MeetingsWindow inherits Window {
     keys := FocusScope {
         capture-key-pressed(e) => {
             if (e.text == Key.Escape) {
-                if (root.deleting) { root.deleting = false; } else if (root.naming) { root.naming = false; } else { root.closed(); }
+                if (root.setting-up) { root.setting-up = false; } else if (root.deleting) { root.deleting = false; } else if (root.naming) { root.naming = false; } else { root.closed(); }
                 return accept;
             }
             return reject;
@@ -126,6 +160,37 @@ export component MeetingsWindow inherits Window {
                         root.language = language;
                         root.language-changed(language);
                     }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Toggle { name: "Translate the meeting"; on: root.translating; toggled(on) => { root.translate-toggled(on); } }
+                Text { text: "Translate into"; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                LanguageField {
+                    horizontal-stretch: 1;
+                    languages: root.translate-languages;
+                    current: root.translate-language;
+                    name: "Language of the translation";
+                    find(query) => { root.find-translate-language(query) }
+                    chosen(language) => {
+                        root.translate-language = language;
+                        root.translate-language-changed(language);
+                    }
+                }
+            }
+            if root.translating: HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.translate-status;
+                    color: root.translate-trouble ? Theme.problem : Theme.text-quiet;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    PlainButton { text: "Set up"; clicked => { root.set-up-clicked(); } }
                 }
             }
             Rectangle { height: 1px; background: Theme.edge; }
@@ -178,11 +243,59 @@ export component MeetingsWindow inherits Window {
 
         // On the right: the text
         Rectangle {
-            visible: root.has-text;
+            visible: root.has-text || root.setting-up;
             x: root.list-width;
             width: max(0px, root.width - root.list-width);
             Rectangle { x: 0; width: 1px; background: Theme.edge; }
+            if root.setting-up: VerticalLayout {
+                padding: 20px;
+                spacing: 6px;
+                alignment: start;
+                Text { text: "Translation"; color: Theme.text; font-size: 16px; font-weight: 600; }
+                Text {
+                    text: "A service of your choice translates what is said: OpenAI, or any other that works the same way, also on your own computer. The words of the meeting are sent to it, without the sound, the names and the times. It may cost money.";
+                    color: Theme.text-quiet;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                Rectangle { height: 6px; }
+                Text { text: "Address"; color: Theme.text; font-size: 13px; }
+                LineEdit { text <=> root.service-address; placeholder-text: "https://api.openai.com/v1"; accessible-label: "Address"; enabled: !root.is-trying; }
+                Rectangle { height: 4px; }
+                Text { text: "API key"; color: Theme.text; font-size: 13px; }
+                LineEdit {
+                    text <=> root.service-key;
+                    input-type: password;
+                    placeholder-text: root.has-key ? "A key is saved. Leave this empty to keep it." : "Leave this empty if the service needs none";
+                    accessible-label: "API key";
+                    enabled: !root.is-trying;
+                }
+                Rectangle { height: 4px; }
+                Text { text: "Model"; color: Theme.text; font-size: 13px; }
+                LineEdit {
+                    text <=> root.service-model;
+                    placeholder-text: "Its name, as the service writes it. Small and fast ones are best.";
+                    accessible-label: "Model";
+                    enabled: !root.is-trying;
+                    accepted => { root.try-service-clicked(); }
+                }
+                Rectangle { height: 6px; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    PlainButton {
+                        text: root.is-trying ? "Trying…" : "Try and save";
+                        is-main: true;
+                        enabled: !root.is-trying && root.service-model != "";
+                        clicked => { root.try-service-clicked(); }
+                    }
+                    PlainButton { text: "Cancel"; clicked => { root.setting-up = false; } }
+                    if root.has-key: PlainButton { text: "Remove the key"; enabled: !root.is-trying; clicked => { root.remove-key-clicked(); } }
+                }
+                if root.setup-message != "": Text { text: root.setup-message; color: root.setup-worked ? Theme.text-quiet : Theme.problem; font-size: 13px; wrap: word-wrap; }
+            }
             VerticalLayout {
+                visible: root.has-text && !root.setting-up;
                 padding: 20px;
                 padding-bottom: 12px;
                 spacing: 12px;
@@ -219,40 +332,94 @@ export component MeetingsWindow inherits Window {
                     PlainButton { text: "Delete"; enabled: !root.is-waiting; clicked => { root.deleting = true; } }
                     Rectangle { horizontal-stretch: 1; }
                 }
+                if root.translating && !root.naming: HorizontalLayout {
+                    spacing: 12px;
+                    height: 36px;
+                    Text { text: "Put the translation into"; color: Theme.text-quiet; font-size: 13px; vertical-alignment: center; }
+                    CheckBox {
+                        text: "the text file";
+                        checked <=> root.translation-in-text;
+                        toggled => { root.translation-in-text-changed(self.checked); }
+                    }
+                    CheckBox {
+                        text: "the Markdown";
+                        checked <=> root.translation-in-export;
+                        toggled => { root.translation-in-export-changed(self.checked); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if !root.is-live && root.untranslated > 0: PlainButton {
+                        text: root.untranslated == 1 ? "Translate 1 line" : "Translate " + root.untranslated + " lines";
+                        clicked => { root.translate-rest-clicked(); }
+                    }
+                }
                 if root.message != "": Text { text: root.message; color: Theme.text-quiet; font-size: 12px; wrap: word-wrap; }
-                Rectangle {
+                area := Rectangle {
+                    // One list with two columns, so that both always show the same place
+                    property <bool> has-two: root.translating && !root.naming;
+                    property <length> half: floor((self.width - 20px) / 2 / 1px) * 1px;
                     vertical-stretch: 1;
+                    if area.has-two: Rectangle {
+                        x: area.half + 8px;
+                        width: parent.width - self.x;
+                        border-radius: 10px;
+                        background: Theme.disc;
+                    }
                     text := ListView {
                         visible: !root.naming;
                         scrolled => { root.times-to-end = 0; root.follows = self.content-y <= self.visible-height - self.content-height + 40px; }
                         for row in root.rows: HorizontalLayout {
                             padding-top: row.heading ? 10px : row.name == "" ? 2px : 8px;
                             padding-bottom: row.heading ? 4px : 0px;
-                            padding-right: 16px;
-                            spacing: 12px;
-                            if !row.heading: VerticalLayout {
-                                padding-top: 1px;
-                                alignment: start;
-                                Text { width: 56px; text: row.time; color: Theme.text-quiet; font-size: 11px; }
+                            HorizontalLayout {
+                                width: area.has-two ? area.half : area.width;
+                                padding-right: area.has-two ? 8px : 16px;
+                                spacing: 12px;
+                                if !row.heading: VerticalLayout {
+                                    padding-top: 1px;
+                                    alignment: start;
+                                    Text { width: 56px; text: row.time; color: Theme.text-quiet; font-size: 11px; }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: start;
+                                    spacing: 1px;
+                                    if row.name != "": Text {
+                                        text: row.name;
+                                        color: row.name == "Me" ? Theme.accent : Theme.text;
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        horizontal-alignment: row.right-to-left ? right : left;
+                                    }
+                                    Text {
+                                        text: row.text;
+                                        color: row.heading || row.hearing ? Theme.text-quiet : Theme.text;
+                                        font-size: row.heading ? 12px : 14px;
+                                        font-weight: row.heading ? 600 : 400;
+                                        font-italic: row.hearing;
+                                        wrap: word-wrap;
+                                        horizontal-alignment: row.right-to-left ? right : left;
+                                    }
+                                }
                             }
-                            VerticalLayout {
-                                horizontal-stretch: 1;
+                            if area.has-two: VerticalLayout {
+                                width: area.width - area.half;
+                                padding-left: 20px;
+                                padding-right: 20px;
+                                alignment: start;
                                 spacing: 1px;
-                                if row.name != "": Text {
+                                if row.name != "" && row.translation != "": Text {
                                     text: row.name;
                                     color: row.name == "Me" ? Theme.accent : Theme.text;
                                     font-size: 12px;
                                     font-weight: 700;
-                                    horizontal-alignment: row.right-to-left ? right : left;
+                                    horizontal-alignment: root.translation-right-to-left ? right : left;
                                 }
                                 Text {
-                                    text: row.text;
-                                    color: row.heading || row.hearing ? Theme.text-quiet : Theme.text;
-                                    font-size: row.heading ? 12px : 14px;
-                                    font-weight: row.heading ? 600 : 400;
-                                    font-italic: row.hearing;
+                                    text: row.translation;
+                                    color: Theme.text;
+                                    font-size: 14px;
                                     wrap: word-wrap;
-                                    horizontal-alignment: row.right-to-left ? right : left;
+                                    horizontal-alignment: root.translation-right-to-left ? right : left;
                                 }
                             }
                         }

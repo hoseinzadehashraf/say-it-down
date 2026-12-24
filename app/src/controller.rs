@@ -513,6 +513,11 @@ impl<D: Devices> Controller<D> {
         self.meeting.is_some()
     }
 
+    /// It may have opened its file already, and has not said which one it is.
+    pub fn is_meeting_starting(&self) -> bool {
+        self.meeting.as_ref().is_some_and(|m| m.path.is_none())
+    }
+
     /// It was stopped, and the rest is being written.
     pub fn is_meeting_ending(&self) -> bool {
         self.meeting.as_ref().is_some_and(|m| m.ending)

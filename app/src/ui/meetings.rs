@@ -6,23 +6,31 @@ use crate::transcripts::{Line, Saved, export, list, name_of, name_speakers, read
 /// The first in the list of languages for a meeting.
 const AS_KEYBOARD: &str = "Same as the keyboard";
 /// In logical pixels, once there is a text to show.
-const WIDE: f32 = 940.0;
+pub(super) const WIDE: f32 = 940.0;
+/// Without a text.
+pub(super) const LIST: f32 = 320.0;
+/// What the translation adds.
+pub(super) const SECOND: f32 = 420.0;
 
 #[derive(Default)]
 pub struct Meetings {
     window: RefCell<Option<MeetingsWindow>>,
     all: RefCell<Vec<Saved>>,
+    /// The text that the window shows.
+    pub(super) rows: RefCell<Rc<VecModel<TextRow>>>,
     /// The one whose text the window shows.
-    chosen: RefCell<Option<PathBuf>>,
-    live: RefCell<Option<Live>>,
+    pub(super) chosen: RefCell<Option<PathBuf>>,
+    pub(super) live: RefCell<Option<Live>>,
     /// The meeting that has just ended: its text is shown from the end, where the new lines are.
     ended: RefCell<Option<PathBuf>>,
 }
 
 /// The text of the meeting that is being written.
-struct Live {
-    path: PathBuf,
-    rows: Rc<VecModel<TextRow>>,
+pub(super) struct Live {
+    pub(super) path: PathBuf,
+    pub(super) rows: Rc<VecModel<TextRow>>,
+    /// Whether the translations that are in the text go out at the end.
+    pub(super) takes_out: bool,
     /// Who said the last line.
     last: String,
     /// How many rows at the end may still change.
@@ -57,6 +65,7 @@ fn row(line: &Line, last: &mut String) -> TextRow {
         heading: line.is_heading(),
         hearing: false,
         right_to_left: is_right_to_left(&line.text),
+        ..TextRow::default()
     };
     last.clone_from(&line.name);
     row
@@ -116,12 +125,15 @@ impl App {
             });
             forward!(window, on_export_clicked, |app| {
                 if let Some(path) = app.meetings.chosen.borrow().clone() {
+                    let (translations, language) = (app.translation.translations.clone(), app.language_in_export());
                     std::thread::spawn(move || {
-                        let result = export(&path);
+                        let of = |text: &str| translations.get(&path, language.as_ref()?, text);
+                        let result = export(&path, language.as_deref().map(|language| (language, &of as &dyn Fn(&str) -> Option<String>)));
                         tell(News::Exported(path, result.map_err(|e| e.to_string())));
                     });
                 }
             });
+            self.prepare_translation(&window);
             window.set_bin(platform::BIN.into());
             forward!(window, on_delete_clicked, |app| {
                 if let Some(path) = app.meetings.chosen.borrow().clone() {
@@ -146,7 +158,7 @@ impl App {
         });
     }
 
-    fn with_meetings(&self, action: impl FnOnce(&MeetingsWindow)) {
+    pub(super) fn with_meetings(&self, action: impl FnOnce(&MeetingsWindow)) {
         if let Some(window) = &*self.meetings.window.borrow() {
             action(window);
         }
@@ -155,9 +167,10 @@ impl App {
     /// Reads the folder, which can take a moment. `News::Meetings` brings the result.
     fn list_meetings(&self) {
         let folder = self.controller.borrow().devices.meeting_folder.clone();
-        let people = self.people.clone();
+        let (people, translations) = (self.people.clone(), self.translation.translations.clone());
         std::thread::spawn(move || {
             people.tidy(&folder);
+            translations.tidy(&folder);
             tell(News::Meetings(list(&folder)));
         });
     }
@@ -202,6 +215,7 @@ impl App {
         self.with_meetings(|window| {
             window.set_naming(false);
             window.set_deleting(false);
+            window.set_setting_up(false);
             window.set_message("".into());
         });
         *self.meetings.chosen.borrow_mut() = Some(path.clone());
@@ -227,11 +241,19 @@ impl App {
         };
         self.show_text(rows(&lines).0, false, &lines);
         let has_ended = self.meetings.ended.take().is_some_and(|ended| ended == path);
+        if has_ended {
+            // The end has corrected some lines
+            self.translate_new_lines();
+        }
+        // Also what came while the file could not be changed
+        self.put_into_text(&path);
         self.with_meetings(|window| if has_ended { window.invoke_to_end() } else { window.invoke_to_top() });
     }
 
     fn show_text(&self, rows: Rc<VecModel<TextRow>>, is_live: bool, lines: &[Line]) {
         let name = self.meetings.chosen.borrow().as_deref().map(name_of).unwrap_or_default();
+        *self.meetings.rows.borrow_mut() = rows.clone();
+        self.show_translations();
         self.with_meetings(|window| {
             window.set_rows(rows.into());
             window.set_follows(true);
@@ -242,7 +264,8 @@ impl App {
             window.set_speakers(ModelRc::new(VecModel::from_iter(speakers(lines).into_iter().map(row))));
             if !window.get_has_text() {
                 window.set_has_text(true);
-                widen(window);
+                let width = if window.get_translating() { WIDE + SECOND } else { WIDE };
+                resize(window, move |now| now.max(width));
             }
         });
     }
@@ -258,16 +281,21 @@ impl App {
 
     /// What the meeting reports. The controller hears it too.
     pub(super) fn meeting_goes_on(&self, progress: &Progress) {
-        let mut live = self.meetings.live.borrow_mut();
-        match (progress, &mut *live) {
+        let mut borrowed = self.meetings.live.borrow_mut();
+        match (progress, &mut *borrowed) {
             (Progress::Began(path, lines), _) => {
+                self.translation.translations.meeting_began(path);
                 let (rows, last) = rows(lines);
-                *live = Some(Live { path: path.clone(), rows, last, hearing: 0 });
-                drop(live);
+                *borrowed = Some(Live { path: path.clone(), rows, takes_out: false, last, hearing: 0 });
+                drop(borrowed);
                 self.open_meetings();
                 self.choose_meeting(path.clone());
             }
-            (Progress::Wrote(line), Some(live)) => live.add(line),
+            (Progress::Wrote(line), Some(live)) => {
+                live.add(line);
+                drop(borrowed);
+                self.translate_new_lines();
+            }
             (Progress::Hearing(lines), Some(live)) => live.hear(lines),
             (Progress::Renamed(Ok(path)), Some(live)) => {
                 let from = std::mem::replace(&mut live.path, path.clone());
@@ -275,8 +303,12 @@ impl App {
             }
             (Progress::Renamed(Err(problem)), _) => self.with_meetings(|w| w.set_message(problem.as_str().into())),
             (Progress::Ended(end), Some(_)) => {
-                let path = live.take().unwrap().path;
-                drop(live);
+                let Live { path, takes_out, .. } = borrowed.take().unwrap();
+                drop(borrowed);
+                if takes_out {
+                    self.take_out_of_text(&path);
+                }
+                self.put_into_text(&path);
                 self.list_meetings();
                 let is_chosen = self.meetings.chosen.borrow().as_ref() == Some(&path);
                 // Of a new one without a word, there is nothing left
@@ -314,6 +346,7 @@ impl App {
 
     fn meeting_has_name(&self, from: &Path, path: &Path) {
         self.controller.borrow_mut().meeting_renamed(from, path);
+        self.translation.translations.meeting_renamed(from, path);
         self.meetings.all.borrow_mut().iter_mut().filter(|m| m.path == from).for_each(|m| (m.path, m.name) = (path.into(), name_of(path)));
         if self.meetings.chosen.borrow().as_deref() == Some(from) {
             *self.meetings.chosen.borrow_mut() = Some(path.into());
@@ -367,8 +400,11 @@ impl App {
             if is_chosen && path.exists() {
                 self.with_meetings(|w| w.set_message("Couldn't delete it. Is the file open in another app?".into()));
             }
-        } else if is_chosen {
-            self.close_text();
+        } else {
+            self.translation.translator.forget(path);
+            if is_chosen {
+                self.close_text();
+            }
         }
         self.list_meetings();
     }
@@ -392,19 +428,22 @@ impl App {
     }
 }
 
-/// Makes room for the text, and keeps the window on the screen.
-fn widen(window: &MeetingsWindow) {
+/// Gives the window another width, from what it is, and keeps it on the screen. All in logical pixels.
+pub(super) fn resize(window: &MeetingsWindow, width: impl FnOnce(f32) -> f32 + 'static) {
     let weak = window.as_weak();
     // The first time, the window is only made once we return
     Timer::single_shot(Duration::from_millis(if window.window().is_visible() { 0 } else { 40 }), move || {
         let Some(window) = weak.upgrade() else { return };
         let window = window.window();
+        if window.is_maximized() || window.is_fullscreen() {
+            return; // there is no more room
+        }
         let (scale, size, at) = (window.scale_factor(), window.size(), window.position());
         let area = window.with_winit_window(|w| platform::work_area(w, at.x, at.y)).flatten();
         // On a Mac the desktop is measured in points, and there the system keeps windows on the screen
         let area = area.filter(|_| !platform::DESKTOP_IN_POINTS);
         let widest = area.as_ref().map_or(u32::MAX, |a| (a.right - a.left).max(0) as u32);
-        let width = size.width.max((WIDE * scale) as u32).min(widest);
+        let width = ((width(size.width as f32 / scale) * scale) as u32).min(widest);
         window.set_size(slint::PhysicalSize::new(width, size.height));
         if let Some(area) = area {
             let x = at.x.min(area.right - width as i32).max(area.left);
@@ -427,7 +466,7 @@ mod tests {
     fn what_is_heard_stays_below_what_is_written() {
         let heading = Line { text: "Meeting on 2026-03-09 at 10:00, in English".into(), ..Line::default() };
         let (rows, last) = rows(&[heading]);
-        let mut live = Live { path: PathBuf::new(), rows, last, hearing: 0 };
+        let mut live = Live { path: PathBuf::new(), rows, takes_out: false, last, hearing: 0 };
         let seen = |live: &Live| live.rows.iter().map(|r| format!("{}{}:{}", if r.hearing { "~" } else { "" }, r.name, r.text)).skip(1).collect::<Vec<_>>();
         live.hear(&[line("Me", "Shall"), line("Others", "Hm")]);
         assert_eq!(seen(&live), ["~Me:Shall", "~Others:Hm"]);

@@ -66,20 +66,25 @@ pub trait Host: Send + Sync {
 
 pub struct HuggingFace;
 
+/// For all connections.
+pub(crate) fn session() -> &'static attohttpc::Session {
+    static SESSION: LazyLock<attohttpc::Session> = LazyLock::new(|| {
+        let mut session = attohttpc::Session::new();
+        // The system's own certificates. attohttpc does not load them in the build we use, and would refuse to
+        // connect because of one that it can't read, which many systems have.
+        for certificate in rustls_native_certs::load_native_certs().certs {
+            if webpki::anchor_from_trusted_cert(&certificate).is_ok() {
+                session.add_root_certificate(certificate);
+            }
+        }
+        session
+    });
+    &SESSION
+}
+
 impl HuggingFace {
     fn get(address: String) -> Result<attohttpc::Response, Problem> {
-        static SESSION: LazyLock<attohttpc::Session> = LazyLock::new(|| {
-            let mut session = attohttpc::Session::new();
-            // The system's own certificates. attohttpc does not load them in the build we use, and would refuse to
-            // connect because of one that it can't read, which many systems have.
-            for certificate in rustls_native_certs::load_native_certs().certs {
-                if webpki::anchor_from_trusted_cert(&certificate).is_ok() {
-                    session.add_root_certificate(certificate);
-                }
-            }
-            session
-        });
-        SESSION
+        session()
             .get(address)
             .connect_timeout(STALL_LIMIT)
             .read_timeout(STALL_LIMIT)

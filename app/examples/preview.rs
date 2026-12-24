@@ -68,17 +68,27 @@ fn main() {
     meeting.set_in_meeting(true);
     meeting.set_status("Writing, 12:34".into());
     let row = |time: &str, name: &str, text: &str| TextRow { time: time.into(), name: name.into(), text: text.into(), ..TextRow::default() };
+    let said = |time: &str, name: &str, text: &str, translation: &str| TextRow { translation: translation.into(), ..row(time, name, text) };
     let rows = [
         TextRow { heading: true, ..row("", "", "Meeting on 2026-03-09 at 10:02, in English") },
-        row("10:02:14", "Me", "Shall we start? I have three things for today."),
-        row("10:02:19", "Speaker 1", "Yes. Let me share my screen, so that you can all see the budget."),
-        row("10:02:27", "", "Here it is."),
+        said("10:02:14", "Me", "Shall we start? I have three things for today.", "Fangen wir an? Ich habe heute drei Punkte."),
+        said(
+            "10:02:19",
+            "Speaker 1",
+            "Yes. Let me share my screen, so that you can all see the budget.",
+            "Ja. Ich teile meinen Bildschirm, damit ihr alle das Budget seht.",
+        ),
+        said("10:02:27", "", "Here it is.", "Hier ist es."),
         TextRow { hearing: true, ..row("10:02:31", "Me", "Thank you. The first thing is") },
     ];
     meeting.set_rows(ModelRc::new(VecModel::from_iter(rows)));
     (meeting.set_name("Budget".into()), meeting.set_new_name("Budget".into()));
     (meeting.set_has_text(true), meeting.set_is_live(true));
-    meeting.window().set_size(slint::LogicalSize::new(900.0, 440.0));
+    meeting.set_translate_languages(ModelRc::new(VecModel::from_iter(["German".into()])));
+    meeting.set_translate_status("The text is sent to api.openai.com".into());
+    meeting.set_translating(true);
+    meeting.set_translation_in_export(true);
+    meeting.window().set_size(slint::LogicalSize::new(1240.0, 440.0));
     meeting.show().unwrap();
 
     let views = views();

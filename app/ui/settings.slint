@@ -1,6 +1,51 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
+component Knob inherits Rectangle {
+    in property <bool> on;
+    in property <bool> pressed;
+    width: 44px;
+    height: 24px;
+    border-radius: 12px;
+    border-width: root.on ? 0px : 1.5px;
+    border-color: Theme.text-quiet;
+    background: root.on ? Theme.accent : transparent;
+    Rectangle {
+        width: root.pressed ? 17px : 13px;
+        height: 13px;
+        border-radius: self.height / 2;
+        x: root.on ? parent.width - self.width - 5.5px : 5.5px;
+        background: root.on ? Theme.surface : Theme.text-quiet;
+        animate x, width { duration: Theme.exit; easing: cubic-bezier(0.33, 1, 0.68, 1); }
+    }
+}
+
+// Only asks to be switched: whoever uses it sets `on`
+export component Toggle inherits Rectangle {
+    in property <string> name;
+    in property <bool> on;
+    callback toggled(bool);
+    width: 52px;
+    height: 32px;
+    border-radius: 16px;
+    border-width: focus.has-focus ? 2px : 0px;
+    border-color: Theme.accent;
+    accessible-role: switch;
+    accessible-label: root.name;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.toggled(!root.on); }
+    Knob { on: root.on; pressed: touch.pressed; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.toggled(!root.on); } }
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) { root.toggled(!root.on); return accept; }
+            return reject;
+        }
+    }
+}
+
 component SwitchRow inherits Rectangle {
     in property <string> name;
     in property <string> explanation;
@@ -45,22 +90,10 @@ component SwitchRow inherits Rectangle {
         Text { text: root.name; color: Theme.text; font-size: 14px; font-weight: 600; }
         Text { text: root.explanation; color: Theme.text-quiet; font-size: 12px; wrap: word-wrap; }
     }
-    Rectangle {
+    Knob {
         x: root.width - self.width - 12px;
-        width: 44px;
-        height: 24px;
-        border-radius: 12px;
-        border-width: root.on ? 0px : 1.5px;
-        border-color: Theme.text-quiet;
-        background: root.on ? Theme.accent : transparent;
-        Rectangle {
-            width: touch.pressed ? 17px : 13px;
-            height: 13px;
-            border-radius: self.height / 2;
-            x: root.on ? parent.width - self.width - 5.5px : 5.5px;
-            background: root.on ? Theme.surface : Theme.text-quiet;
-            animate x, width { duration: Theme.exit; easing: cubic-bezier(0.33, 1, 0.68, 1); }
-        }
+        on: root.on;
+        pressed: touch.pressed;
     }
 }
 

@@ -8,7 +8,7 @@ say is never sent anywhere.
 
 ![Dictating into TextEdit on a Mac](docs/mac.png)
 
-On Windows it can also [write a meeting](#writing-a-meeting): you see the text live, with who says what.
+On Windows it can also [write a meeting](#writing-a-meeting): you see the text live, with who says what, and [a translation](#translating-a-meeting) next to it if you want.
 
 **Contents:** [Quick start](#quick-start) · [Using it](#using-it) · [Writing a meeting](#writing-a-meeting) · [Settings](#settings) · [Languages](#languages) ·
 [Install](#install) · [Privacy](#privacy) · [If something doesn't work](#if-something-doesnt-work) ·
@@ -99,6 +99,33 @@ you have changed it meanwhile.
   Windows. If your meeting app plays on another device, choose the same one in both.
 - You can't dictate while a meeting is being written.
 
+### Translating a meeting
+
+Switch on **Translate into** and choose a language, before or during the meeting. The window grows, and each sentence gets
+its translation next to it as soon as it is finished. Both sides are one list, so they always scroll together, and go along
+with the newest words like the text itself.
+
+This is the one thing that Say It Down does not do on your computer. It uses a service that you choose, and the first time
+it asks for:
+
+- **Address**: `https://api.openai.com/v1`, or that of any other service that works like OpenAI's "chat completions". It can
+  also be a program on your own computer, such as Ollama (`http://localhost:11434/v1`): then nothing leaves it.
+- **API key**: from your account at the service. A program on your own computer often needs none.
+- **Model**: its name, as the service writes it. Small and fast ones keep up best.
+
+**Try and save** translates one sentence to see whether it works. **Set up** changes all this later.
+
+- **What is sent**: the words of each finished sentence, with a few sentences before it so that the service understands
+  them. The sound, the names and the times are not sent. See what the service does with your text, and tell the others.
+- **It may cost money**: the service counts what you send, on your account. Nothing is sent twice.
+- **Earlier meetings** are not sent by themselves. Open one and choose **Translate … lines** if you want that.
+- If the service can't be reached or refuses, the window says why. The lines wait, and it tries again by itself.
+- **Put the translation into**: choose for **the text file** and **the Markdown** whether they have the translation too. In
+  the text file each sentence gets it on a line below, once the meeting has ended. While the box is ticked, this also
+  goes for each earlier meeting that you open, as far as it is translated. Untick it, and the translation is taken out of
+  the meeting that you have open; others keep theirs. In the Markdown it is a quote below the sentence.
+- Translations are kept until you delete the text of the meeting.
+
 ### People it knows
 
 When you give a speaker a name, Say It Down remembers the voice. In the next meetings this person has the name from the
@@ -188,7 +215,11 @@ Turn "Start with…" off in the settings, choose **Quit Say It Down**, and delet
 
 ## Privacy
 
-- Speech is recognised on your computer. No sound and no text is sent anywhere, and no sound is ever saved to disk.
+- Speech is recognised on your computer. No sound is sent anywhere or ever saved to disk, and no text is sent anywhere
+  either, unless you switch on the [translation of meetings](#translating-a-meeting). That is off until you set it up.
+- With the translation on, the words of the meeting go to the service that you chose, and to nobody else: the window says
+  to which one. Its key is kept in `translation.key` in the [folder of the app](#remove-it). Windows encrypts it, so that only
+  your account on this computer can read it. The translations are there too, in `translations`.
 - What you dictate is not saved either. A meeting is: its text, and only that, goes into a file in your Documents folder,
   and stays until you delete it. Until the meeting ends, its last words are also in `meeting.json` in the
   [folder of the app](#remove-it). If OneDrive or another app backs up that folder, it copies the file too.
@@ -201,7 +232,7 @@ Turn "Start with…" off in the settings, choose **Quit Say It Down**, and delet
   **Remember voices** off, nothing of a voice is kept after the meeting.
 - The microphone is on only while the button says "One moment…" or "Recording…", and during a meeting. What the computer
   plays is recorded only during a meeting.
-- The only connection is to [huggingface.co](https://huggingface.co/TelegramMessenger/TinyASR), to download speech models,
+- The only other connection is to [huggingface.co](https://huggingface.co/TelegramMessenger/TinyASR), to download speech models,
   look for newer ones, and download the [model for voices](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM). Every download is checked before it is used.
 - There is no account and nothing is measured or reported.
 
@@ -214,6 +245,7 @@ Turn "Start with…" off in the settings, choose **Quit Say It Down**, and delet
 | "Can't hear the microphone" or "the speakers" | The meeting goes on with the other one, and this one is tried again every second. Connect a device, or choose one in the sound settings of Windows. |
 | "Can't tell voices apart this time" | The model for voices couldn't be downloaded. This meeting has "Others" for all of them, and the next one tries again. |
 | "Couldn't save the meeting" | Check the free space on your disk, and that apps may write in your Documents folder. |
+| "…doesn't accept the key", "…doesn't know this address or model" | The service for the translation refuses. Choose **Set up** next to it. The meeting itself goes on, and so does the translation once it works. |
 | "Your last meeting was cut off" | The app or the computer stopped during a meeting. Its text is saved: **Open** shows it, and **Continue** goes on in it. |
 | "Can't type into this app" | On Windows, the app runs as administrator. Click another app: your text waits. Or run Say It Down as administrator too. |
 | "Allow Say It Down to type" | On a Mac, turn it on under Accessibility. On Linux, approve the question of your desktop. Your text waits until you do. |
@@ -263,6 +295,7 @@ cargo test -p say-it-down
 | `app/src/meeting.rs` | Writing a meeting into a file |
 | `app/src/transcripts.rs` | The files of meetings: the list, names, Markdown, and what a crash left |
 | `app/src/people.rs` | The voices that are remembered between meetings |
+| `app/src/translate.rs`, `ui/translation.rs` | Translating a meeting: the service, and the text next to the other |
 | `app/src/ui/meetings.rs` | The window with the meetings |
 | `app/src/voiceprint.rs`, `speakers.rs` | What a voice is like, and which phrases are of the same person |
 | `app/src/models.rs`, `voices.rs` | Downloading and updating models, and which model a keyboard language uses |
