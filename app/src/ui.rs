@@ -11,6 +11,7 @@ use crate::speech::{Dictation, Heard, load_model};
 use crate::transcripts::{Line, Saved, recover};
 use crate::translate::{Outcome, Service};
 use crate::typist::Typist;
+use crate::updater::{self, Updater};
 use crate::voiceprint::VoicePrinter;
 use crate::voices::{self, Language, Voice};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
@@ -69,7 +70,10 @@ enum News {
     Translation(Outcome),
     /// The user wants this service, which translated something as a trial, or did not.
     ServiceTried(Service, Result<(), String>),
-    UpdatesChecked(bool, Result<Updated, Problem>),
+    /// The models, and the version of a newer app.
+    UpdatesChecked(bool, Result<Updated, Problem>, Result<Option<String>, Problem>),
+    AppInstalled(Result<(), Problem>),
+    Restart,
     Press(Press),
 }
 
@@ -102,6 +106,8 @@ struct Machine {
     dictation: Dictation,
     typist: Typist,
     store: Arc<ModelStore>,
+    /// None if this app can't be updated by itself.
+    updater: Option<Arc<Updater>>,
     meeting: Option<Meeting>,
     /// Of `Side::BOTH`.
     meeting_sources: [Source; 2],
@@ -157,9 +163,25 @@ impl Devices for Machine {
             tell(News::VoicePrintsDownloaded(store.install_voice_prints(&voice_prints(), &verify, &tell_progress(VOICE_PRINTS))));
         });
     }
-    fn check_updates(&mut self, asked: bool) {
-        let store = self.store.clone();
-        std::thread::spawn(move || tell(News::UpdatesChecked(asked, store.update())));
+    fn check_updates(&mut self, asked: bool, app: bool) {
+        let (store, updater) = (self.store.clone(), self.updater.clone().filter(|_| app));
+        std::thread::spawn(move || {
+            let app = updater.map_or(Ok(None), |u| u.check());
+            tell(News::UpdatesChecked(asked, store.update(), app));
+        });
+    }
+    fn updates_silently(&self) -> bool {
+        platform::UPDATES_SILENTLY
+    }
+    fn install_update(&mut self) {
+        let Some(updater) = self.updater.clone() else { return };
+        std::thread::spawn(move || tell(News::AppInstalled(updater.install(&tell_progress(updater::APP)))));
+    }
+    fn restart(&mut self) {
+        tell(News::Restart);
+    }
+    fn open_downloads(&mut self) {
+        platform::open_page(updater::DOWNLOADS);
     }
     fn type_text(&mut self, text: String) {
         self.typist.type_text(text);
@@ -218,6 +240,11 @@ struct App {
     folder: Folder,
     settings: RefCell<Settings>,
     startup: platform::Startup,
+    /// The file of this app, as it was at the start: an update can rename it.
+    program: PathBuf,
+    can_update: bool,
+    /// Another one is to be started once this one has ended.
+    restarts: Cell<bool>,
     begin: Instant,
     mouse: Mouse,
     centre: Cell<(i32, i32)>,
@@ -240,7 +267,8 @@ pub struct Test {
     pub others: Option<PathBuf>,
 }
 
-pub fn run(test: Option<Test>) -> Result<(), slint::PlatformError> {
+/// Returns the program to start now, after an update.
+pub fn run(test: Option<Test>) -> Result<Option<PathBuf>, slint::PlatformError> {
     // The hook is asked before a window's own properties are known. The button is our first window.
     let button_made = Cell::new(false);
     let backend = slint::BackendSelector::new().backend_name("winit".into()).renderer_name("software".into());
@@ -261,6 +289,13 @@ pub fn run(test: Option<Test>) -> Result<(), slint::PlatformError> {
             settings.start_at_login = Some(true);
             folder.save_settings(&settings);
         }
+    }
+
+    let updater = if test.is_none() { Updater::new(&program, &data).map(Arc::new) } else { None };
+    if updater.is_some() && settings.last_version.as_deref() != Some(updater::VERSION) {
+        platform::new_version_starts();
+        settings.last_version = Some(updater::VERSION.into());
+        folder.save_settings(&settings);
     }
 
     let verify = |model: &std::path::Path, detector: &std::path::Path| load_model(model, detector).map(drop);
@@ -288,11 +323,13 @@ pub fn run(test: Option<Test>) -> Result<(), slint::PlatformError> {
     let recovered = recover(&meeting_draft);
     let people = People::open(folder.0.join(VOICES), settings.remember_voices);
     people.tidy(&meeting_folder);
+    let can_update = updater.is_some();
     let machine = Machine {
         microphone,
         dictation,
         typist,
         store,
+        updater,
         meeting: None,
         meeting_sources: [source, others],
         meeting_folder,
@@ -316,6 +353,9 @@ pub fn run(test: Option<Test>) -> Result<(), slint::PlatformError> {
         folder,
         settings: RefCell::new(settings),
         startup,
+        program,
+        can_update,
+        restarts: Cell::new(false),
         begin: Instant::now(),
         mouse: Mouse::default(),
         centre: Cell::new((0, 0)),
@@ -333,6 +373,7 @@ pub fn run(test: Option<Test>) -> Result<(), slint::PlatformError> {
     }
     APP.set(Some(app.clone()));
     app.use_meeting_language();
+    app.controller.borrow_mut().set_keeps_updated(app.settings.borrow().keep_updated);
     app.connect();
     if let Some(path) = recovered {
         app.controller.borrow_mut().meeting_recovered(path);
@@ -353,7 +394,8 @@ pub fn run(test: Option<Test>) -> Result<(), slint::PlatformError> {
         let _ = app.button.hide();
         meeting.finish(LAST_WORDS);
     }
-    result
+    result?;
+    Ok(app.restarts.get().then(|| app.program.clone()))
 }
 
 impl App {
@@ -419,6 +461,10 @@ impl App {
                 self.open_meetings();
                 return self.choose_meeting(path);
             }
+            News::Restart => {
+                self.restarts.set(true);
+                return quit();
+            }
             News::Meetings(all) => return self.meetings_listed(all),
             News::MeetingRead(path, lines) => return self.meeting_read(path, lines),
             News::Exported(path, result) => return self.exported(&path, result),
@@ -440,13 +486,15 @@ impl App {
             | News::Deleted(..)
             | News::Translation(_)
             | News::ServiceTried(..)
+            | News::Restart
             | News::Meeting(_) => {}
             News::VoicePrintsDownloaded(result) => c.voice_prints_downloaded(result),
             News::MicrophoneStopped(problem) => c.microphone_stopped(problem),
             News::Heard(heard) => c.heard(heard),
             News::Progress(file, done, total) => c.download_progress(file, done, total),
             News::Downloaded(voice, result) => c.downloaded(voice, result),
-            News::UpdatesChecked(asked, result) => c.updates_checked(asked, result),
+            News::UpdatesChecked(asked, models, app) => c.updates_checked(asked, models, app),
+            News::AppInstalled(result) => c.app_installed(result),
             News::Press(Press::Works(works)) => c.shortcut_works(works),
             News::Press(Press::Down) => {
                 self.shortcut_talks.set(self.settings.borrow().push_to_talk || c.is_in_meeting());
@@ -653,7 +701,9 @@ impl App {
             };
             window.set_shortcut(platform::SHORTCUT.into());
             window.set_system(platform::SYSTEM.into());
-            window.set_version(env!("CARGO_PKG_VERSION").into());
+            window.set_version(updater::VERSION.into());
+            window.set_can_update(self.can_update);
+            window.set_updates_silently(platform::UPDATES_SILENTLY);
             window.set_has_meetings(self.has_meetings);
             forward!(window, on_meetings_clicked, |app| app.open_meetings());
             forward!(window, on_push_to_talk_changed, |app, on| {
@@ -661,8 +711,12 @@ impl App {
                 app.control(|c| c.set_push_to_talk(on));
             });
             forward!(window, on_start_at_login_changed, |app, on| {
-                app.startup.set(on, &std::env::current_exe().unwrap_or_default());
+                app.startup.set(on, &app.program);
                 app.change_settings(|s| s.start_at_login = Some(on));
+            });
+            forward!(window, on_keep_updated_changed, |app, on| {
+                app.change_settings(|s| s.keep_updated = on);
+                app.controller.borrow_mut().set_keeps_updated(on);
             });
             forward!(window, on_remember_voices_changed, |app, on| {
                 app.change_settings(|s| s.remember_voices = on);
@@ -683,6 +737,7 @@ impl App {
         window.set_push_to_talk(self.settings.borrow().push_to_talk);
         window.set_remember_voices(self.settings.borrow().remember_voices);
         window.set_start_at_login(self.startup.is_on());
+        window.set_keep_updated(self.settings.borrow().keep_updated);
         window.global::<Theme>().set_animated(platform::is_animated());
         if let Err(e) = window.show() {
             eprintln!("settings: {e}");

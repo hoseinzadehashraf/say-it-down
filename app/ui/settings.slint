@@ -134,6 +134,10 @@ export component SettingsWindow inherits Window {
     in property <bool> has-meetings;
     callback push-to-talk-changed(bool);
     callback start-at-login-changed(bool);
+    in property <bool> can-update;          // this app can be replaced by a newer one
+    in property <bool> updates-silently;    // and that needs no question
+    in-out property <bool> keep-updated;
+    callback keep-updated-changed(bool);
     in-out property <bool> remember-voices;
     in property <[string]> people;          // whose voices are kept
     callback remember-voices-changed(bool);
@@ -172,6 +176,14 @@ export component SettingsWindow inherits Window {
                 explanation: "Opens Say It Down when you sign in.";
                 on <=> root.start-at-login;
                 toggled(on) => { root.start-at-login-changed(on); }
+            }
+            if root.can-update: SwitchRow {
+                name: "Keep Say It Down up to date";
+                explanation: !self.on ? "Off: looks for new versions only when you choose “Check for updates”."
+                    : root.updates-silently ? "Installs new versions from GitHub by itself. They are used from the next start."
+                    : "Looks for new versions on GitHub once a day, and asks before it installs one.";
+                on <=> root.keep-updated;
+                toggled(on) => { root.keep-updated-changed(on); }
             }
             if root.has-meetings: VerticalLayout {
                 Rectangle { height: 9px; Rectangle { x: 12px; width: parent.width - 24px; height: 1px; background: Theme.edge; } }
@@ -224,7 +236,7 @@ export component SettingsWindow inherits Window {
                 padding-left: 12px;
                 padding-right: 12px;
                 spacing: 8px;
-                PlainButton { text: "Check for model updates"; clicked => { root.update-clicked(); } }
+                PlainButton { text: "Check for updates"; clicked => { root.update-clicked(); } }
                 PlainButton { text: "Quit Say It Down"; clicked => { root.quit-clicked(); } }
                 Text { horizontal-stretch: 1; text: root.version; color: Theme.text-quiet; font-size: 12px; horizontal-alignment: right; vertical-alignment: center; }
             }

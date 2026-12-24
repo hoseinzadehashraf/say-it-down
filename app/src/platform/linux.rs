@@ -1,10 +1,11 @@
 //! X11, and Wayland desktops with the "portals" for shortcuts and typing (GNOME, KDE). On Wayland our own window still
 //! goes through XWayland, because Wayland lets no window choose its place or stay on top.
 
-use super::unix::{home, lock};
+use super::unix::{home, lock, run};
 use super::{Area, Press};
 use crate::controller::Blocked;
 use crate::typist::{Keys, Sent};
+use crate::updater;
 use crate::voices::Language;
 use slint::winit_030::winit;
 use std::cell::RefCell;
@@ -657,6 +658,40 @@ pub fn open_microphone_settings() {
 pub fn open_typing_settings() {
     ASK_AGAIN.store(true, SeqCst);
 }
+
+// Updates of the app ---------------------------------------------------------------------------------------------------
+
+/// The system asks for the password.
+pub const UPDATES_SILENTLY: bool = false;
+
+/// The kind of package that brought this program. None if it was put there in another way.
+pub fn package_of(program: &Path) -> Option<&'static str> {
+    let owns = |manager: &str, question: &str| run(Command::new(manager).arg(question).arg(program)).is_ok();
+    if owns("dpkg-query", "-S") {
+        Some(".deb")
+    } else if owns("rpm", "-qf") {
+        Some(".rpm")
+    } else {
+        None
+    }
+}
+
+pub fn tidy_after_update(_program: &Path) {}
+
+pub fn install_app(package: &Path, program: &Path, version: &str) -> std::io::Result<()> {
+    let manager = if package.extension().is_some_and(|e| e == "deb") { "apt-get" } else { "dnf" };
+    run(Command::new("pkexec").args([manager, "install", "-y"]).arg(package))?;
+    updater::starts(program, version)
+}
+
+/// In the place of this process, so that the desktop still knows it as the one it started.
+pub fn restart(program: &Path) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    Err(Command::new(program).arg(super::RESTARTED).exec())
+}
+
+/// The rights that the user gave stay.
+pub fn new_version_starts() {}
 
 // Starting with the desktop --------------------------------------------------------------------------------------------
 

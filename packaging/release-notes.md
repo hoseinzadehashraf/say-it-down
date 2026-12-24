@@ -17,6 +17,8 @@ CHANGES
 
 This was tested with recordings, not yet in a real call. [More about meetings](https://github.com/hoseinzadehashraf/say-it-down#writing-a-meeting)
 
+**It keeps itself up to date** from this version on. On Windows new versions install by themselves and are used from the next start. A Mac and Linux ask first. If you have 0.2.2 or older, download this version yourself once more.
+
 | System | File |
 |---|---|
 | Windows 10 and 11 | `say-it-down.exe` |

@@ -1,6 +1,7 @@
 use super::{Area, LocalTime, Press};
 use crate::controller::Blocked;
 use crate::typist::{Keys, Sent};
+use crate::updater;
 use crate::voices::Language;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -55,10 +56,14 @@ pub fn local_time() -> LocalTime {
 
 /// False if the app is already running.
 pub fn is_only_one() -> bool {
-    // Never closed: Windows does that when the app ends.
     unsafe {
-        CreateMutexW(null(), 1, wide("SayItDown.OnlyOne").as_ptr());
-        GetLastError() != ERROR_ALREADY_EXISTS
+        let mutex = CreateMutexW(null(), 1, wide("SayItDown.OnlyOne").as_ptr());
+        // Ours is never closed: Windows does that when the app ends
+        let is_only_one = GetLastError() != ERROR_ALREADY_EXISTS;
+        if !is_only_one && !mutex.is_null() {
+            CloseHandle(mutex); // or it would exist until we end too
+        }
+        is_only_one
     }
 }
 
@@ -505,6 +510,47 @@ fn open(address: &str) {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     unsafe { ShellExecuteW(null_mut(), null(), wide(address).as_ptr(), null(), null(), SW_SHOWNORMAL) };
 }
+
+/// In the browser.
+pub fn open_page(address: &str) {
+    open(address);
+}
+
+// Updates of the app ---------------------------------------------------------------------------------------------------
+
+/// Nothing asks the user, so it needs no question either.
+pub const UPDATES_SILENTLY: bool = true;
+
+pub fn package_of(_program: &Path) -> Option<&'static str> {
+    Some(".exe")
+}
+
+/// Windows lets a running program be renamed, but not deleted.
+fn old(program: &Path) -> PathBuf {
+    program.with_extension("old.exe")
+}
+
+pub fn tidy_after_update(program: &Path) {
+    let old = old(program);
+    if old.exists() {
+        // The one that started us may still be closing
+        std::thread::spawn(move || (0..20).any(|_| (std::thread::sleep(Duration::from_millis(500)), std::fs::remove_file(&old).is_ok()).1));
+    }
+}
+
+pub fn install_app(package: &Path, program: &Path, version: &str) -> std::io::Result<()> {
+    let new = program.with_extension("new.exe");
+    let result = std::fs::copy(package, &new).and_then(|_| updater::starts(&new, version)).and_then(|()| updater::swap(&new, program, &old(program)));
+    updater::remove(&new);
+    result
+}
+
+pub fn restart(program: &Path) -> std::io::Result<()> {
+    std::process::Command::new(program).arg(super::RESTARTED).spawn().map(drop)
+}
+
+/// The rights that the user gave stay.
+pub fn new_version_starts() {}
 
 // Starting with Windows ------------------------------------------------------------------------------------------------
 

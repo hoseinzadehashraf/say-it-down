@@ -14,12 +14,15 @@ pub use linux::*;
 #[cfg(target_os = "macos")]
 pub use macos::*;
 #[cfg(unix)]
-pub use unix::{BIN, discard, documents_folder, local_time, open_file, protect, unprotect, write_private};
+pub use unix::{BIN, discard, documents_folder, local_time, open_file, open_page, protect, unprotect, write_private};
 #[cfg(windows)]
 pub use windows::*;
 
 /// Whether what the speakers play can be recorded, which a meeting needs.
 pub const HEARS_SPEAKERS: bool = cfg!(windows);
+
+/// Tells the app that it was started again after an update.
+pub const RESTARTED: &str = "--restarted";
 
 /// The time on the user's clock.
 #[derive(Clone, Copy, Debug, PartialEq)]

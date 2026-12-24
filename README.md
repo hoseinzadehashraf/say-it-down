@@ -39,8 +39,8 @@ What the button shows, on a light and a dark system:
 ![All states of the button](docs/states.png)
 
 From the top: at rest; under the mouse; waiting for the microphone; recording; the words it hears, live; the same in Persian; recording without
-holding, where a click stops it; writing a meeting; downloading what a meeting needs; a meeting that is saved; downloading a language; a failed download; a problem with the microphone; a keyboard
-language that has no speech model. A red dot on the icon by the clock also means that it is recording.
+holding, where a click stops it; writing a meeting; downloading what a meeting needs; a meeting that is saved; downloading a language; a failed download; a problem with the microphone; a new version
+that is ready; a keyboard language that has no speech model. A red dot on the icon by the clock also means that it is recording.
 
 ## Writing a meeting
 
@@ -151,10 +151,12 @@ in your meetings that you keep it, and forget those who don't want that.
 
 - **Push to talk**: on, it records only while you hold the shortcut or the button. Off, you start and stop it. On at first.
 - **Start with Windows** (or your Mac, or your computer): opens Say It Down when you sign in. On at first.
+- **Keep Say It Down up to date**: [installs new versions](#updates). On at first.
 - **Meetings**: [writes meetings](#writing-a-meeting), and has the list of them. Windows only.
 - **Remember voices**: [recognises people](#people-it-knows) whom you named in an earlier meeting. Below it are their names,
   with **Forget** for each. Off, all voices are deleted. On at first. Windows only.
-- **Check for model updates**: looks for better speech models now. It also does so at each start and once a day.
+- **Check for updates**: looks for better speech models and a newer Say It Down now. It also does so at each start and
+  once a day.
 
 ## Languages
 
@@ -203,6 +205,22 @@ Install the `.deb` (Ubuntu, Debian) or the `.rpm` (Fedora), then start Say It Do
 Typing on Wayland has not been tried on a real desktop yet. GNOME shows the icon by the clock only with the AppIndicator
 extension, which Ubuntu has.
 
+### Updates
+
+Say It Down looks for a new version at each start and once a day.
+
+- **Windows**: it is installed by itself, and used from the next start. The button tells you when it is ready, and
+  **Restart** uses it at once.
+- **Mac**: the button tells you, and **Update** installs it. Choose **Restart** then, and allow **Accessibility** again:
+  without a paid Apple certificate, the Mac takes each version for another app.
+- **Linux**: the button tells you, and **Update** installs the new `.deb` or `.rpm`. Your system asks for your password.
+
+A meeting is never ended by this. Before a new version takes the place of the old one, its checksum must match the one on
+GitHub, and on Windows and the Mac it must also start. Turn **Keep Say It Down up to date** off in the settings if you
+don't want this. **Check for updates** still finds new versions then, and asks before it installs one.
+
+Versions up to 0.2.2 can't do this: download a newer one once. One that you built yourself is never replaced.
+
 ### Remove it
 
 Turn "Start with…" off in the settings, choose **Quit Say It Down**, and delete the app. Its models and settings are in:
@@ -232,6 +250,8 @@ Turn "Start with…" off in the settings, choose **Quit Say It Down**, and delet
   **Remember voices** off, nothing of a voice is kept after the meeting.
 - The microphone is on only while the button says "One moment…" or "Recording…", and during a meeting. What the computer
   plays is recorded only during a meeting.
+- To [keep itself up to date](#updates), it asks GitHub for the list of releases and downloads new ones from there. Nothing
+  about you is sent, but like every website GitHub sees your internet address. This can be turned off in the settings.
 - The only other connection is to [huggingface.co](https://huggingface.co/TelegramMessenger/TinyASR), to download speech models,
   look for newer ones, and download the [model for voices](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM). Every download is checked before it is used.
 - There is no account and nothing is measured or reported.
@@ -250,10 +270,11 @@ Turn "Start with…" off in the settings, choose **Quit Say It Down**, and delet
 | "Can't type into this app" | On Windows, the app runs as administrator. Click another app: your text waits. Or run Say It Down as administrator too. |
 | "Allow Say It Down to type" | On a Mac, turn it on under Accessibility. On Linux, approve the question of your desktop. Your text waits until you do. |
 | "Couldn't download…" | Check your internet connection and choose **Retry**. |
+| "Couldn't update Say It Down" | Choose **Download** and install the new version yourself. On Windows, the app may be in a folder where only an administrator may write: put it in another one. On a Mac, drag it to Applications first. |
 | "… isn't supported" | There is no speech model for your keyboard's language. Switch to another keyboard language. |
 | "One moment…" | The microphone is starting. Speak when it says "Recording…". Over Remote Desktop this takes about a second, and it can also take a while with Bluetooth. |
 | The wrong language is written | The button shows the language it uses. Switch the keyboard's language in the app you are typing in. |
-| On a Mac, no text after an update | Remove Say It Down from the Accessibility list, and add it again. |
+| On a Mac, no text after an update | Allow it again when the Mac asks. If it doesn't ask, remove Say It Down from the Accessibility list, and add it again. |
 
 ## How it works
 
@@ -299,6 +320,7 @@ cargo test -p say-it-down
 | `app/src/ui/meetings.rs` | The window with the meetings |
 | `app/src/voiceprint.rs`, `speakers.rs` | What a voice is like, and which phrases are of the same person |
 | `app/src/models.rs`, `voices.rs` | Downloading and updating models, and which model a keyboard language uses |
+| `app/src/updater.rs` | Newer versions of the app. Installing them is in `platform/`. |
 | `app/src/typist.rs`, `settings.rs` | Typing in order, and what is remembered between runs |
 | `app/ui/` | The interface, in [Slint](https://slint.dev) |
 | `app/tests/` | Tests with real key events, for X11 and Mac |
@@ -332,6 +354,10 @@ Each of these pushes that passes on all three systems also becomes a release, wi
 changes. GitHub counts the last number of the version up by itself: 0.2.1, 0.2.2 and so on. For a bigger step, set the
 version in `app/Cargo.toml`, such as `0.3.0`. For a push without a build and release, write
 `[skip ci]` in the message of its last commit.
+
+Only these releases update themselves: the build sets `SAY_IT_DOWN_UPDATES`. The app takes the file for its system by the
+end of its name (`.exe`, `.dmg`, `.deb`, `.rpm`), so a release needs one of each. The new app must answer `--version` with
+the version of its release.
 
 ## Licence
 

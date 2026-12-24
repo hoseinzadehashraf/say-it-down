@@ -11,6 +11,10 @@ pub struct Settings {
     pub push_to_talk: bool,
     /// None before the first start.
     pub start_at_login: Option<bool>,
+    /// Whether to look for newer versions of the app, and install them where that needs no question.
+    pub keep_updated: bool,
+    /// The version that ran last.
+    pub last_version: Option<String>,
     /// The language of meetings, such as "fa"; None for that of the keyboard.
     pub meeting_language: Option<String>,
     /// Whether voices are kept after a meeting, to recognise people in the next one.
@@ -32,6 +36,8 @@ impl Default for Settings {
         Settings {
             push_to_talk: true,
             start_at_login: None,
+            keep_updated: true,
+            last_version: None,
             meeting_language: None,
             remember_voices: true,
             translate: false,

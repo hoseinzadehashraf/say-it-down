@@ -5,6 +5,7 @@ use crate::meeting::{End, Progress, Side};
 use crate::models::{Problem, Updated, VOICE_PRINTS, voice_prints};
 use crate::speech::Heard;
 use crate::transcripts::name_of;
+use crate::updater::APP;
 use crate::voices::{Language, Voice};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -95,8 +96,16 @@ pub trait Devices {
     fn forget_model(&mut self, file: &str);
     /// Reports back with `download_progress` and `downloaded`.
     fn download(&mut self, voice: Voice);
-    /// Reports back with `updates_checked`.
-    fn check_updates(&mut self, asked: bool);
+    /// Reports back with `updates_checked`. `app`: also looks for a newer version of the app itself.
+    fn check_updates(&mut self, asked: bool, app: bool);
+    /// Whether a new version of the app can be installed without a question to the user.
+    fn updates_silently(&self) -> bool;
+    /// Installs the version that the check found. Reports back with `download_progress` and `app_installed`.
+    fn install_update(&mut self);
+    /// Ends this app and starts the installed one.
+    fn restart(&mut self);
+    /// Where the user can download the app.
+    fn open_downloads(&mut self);
 
     fn type_text(&mut self, text: String);
     /// Why typed text is still waiting, if it is.
@@ -143,6 +152,19 @@ struct Download {
     can_retry: bool,
 }
 
+/// A newer version of the app.
+#[derive(Clone, Debug, PartialEq)]
+enum Newer {
+    Found(String),
+    /// `shown`: the user asked for it, and sees how far it is.
+    Installing {
+        version: String,
+        shown: bool,
+    },
+    /// It is used from the next start.
+    Installed(String),
+}
+
 /// What the button in the pill does.
 #[derive(Clone, Debug, PartialEq)]
 enum Action {
@@ -151,6 +173,9 @@ enum Action {
     TypingSettings,
     ShowMeeting,
     CancelMeeting,
+    UpdateApp,
+    Restart,
+    OpenDownloads,
 }
 
 /// A message that is shown for a while.
@@ -180,6 +205,12 @@ pub struct Controller<D: Devices> {
     download_now: bool,
     downloads: HashMap<&'static str, Download>,
     last_update_check: Option<Duration>,
+    /// Whether to look for newer versions of the app without being asked.
+    keeps_updated: bool,
+    newer: Option<Newer>,
+    newer_progress: (u64, u64),
+    /// The user should hear of `newer` when nothing else goes on.
+    tells_of_newer: bool,
 
     listening: bool,
     /// Sound comes from the microphone. Over a remote desktop or Bluetooth it can take a second after the start.
@@ -221,6 +252,10 @@ impl<D: Devices> Controller<D> {
             download_now: false,
             downloads: HashMap::new(),
             last_update_check: None,
+            keeps_updated: true,
+            newer: None,
+            newer_progress: (0, 0),
+            tells_of_newer: false,
             listening: false,
             sound_comes: false,
             finishing: false,
@@ -260,10 +295,13 @@ impl<D: Devices> Controller<D> {
         }
         if self.last_update_check.is_none_or(|last| now - last >= UPDATE_EVERY) {
             self.last_update_check = Some(now);
-            self.devices.check_updates(false);
+            self.devices.check_updates(false, self.keeps_updated);
         }
         if self.notice.as_ref().is_some_and(|n| now >= n.until) {
             self.notice = None;
+        }
+        if self.tells_of_newer && self.is_idle() {
+            self.tell_of_newer();
         }
     }
 
@@ -274,6 +312,11 @@ impl<D: Devices> Controller<D> {
             self.stop_listening();
             self.push_to_talk = on;
         }
+    }
+
+    /// Does not check now: the user may be about to turn it off again.
+    pub fn set_keeps_updated(&mut self, on: bool) {
+        self.keeps_updated = on;
     }
 
     pub fn shortcut_works(&mut self, works: bool) {
@@ -740,6 +783,9 @@ impl<D: Devices> Controller<D> {
     }
 
     pub fn download_progress(&mut self, file: &str, done: u64, total: u64) {
+        if file == APP {
+            self.newer_progress = (done, total);
+        }
         if let Some(download) = self.downloads.get_mut(file) {
             (download.done, download.total) = (done, total);
         }
@@ -771,37 +817,136 @@ impl<D: Devices> Controller<D> {
         }
     }
 
-    /// The user asks for newer models.
+    // Updates ------------------------------------------------------------------------------------------------------
+
+    /// The user asks for newer models, and a newer app.
     pub fn check_updates(&mut self) {
         self.last_update_check = Some(self.now);
         let view = View::new(Icon::Download, &self.label(), "Checking for updates…", "");
         self.tell(view, 60, None);
-        self.devices.check_updates(true);
+        self.devices.check_updates(true, true);
     }
 
-    pub fn updates_checked(&mut self, asked: bool, result: Result<Updated, Problem>) {
-        let (icon, title, detail, seconds, problem) = match result {
-            Ok(updated) if !updated.files.is_empty() => {
-                self.devices.refresh_models(updated.files);
-                if let Some(voice) = self.voice.clone().filter(|v| !self.listening && self.devices.is_installed(v.file)) {
-                    self.devices.prepare(voice);
-                }
-                (Icon::Check, "Speech models updated", "", 4, false)
+    /// `app`: the version of a newer app, if there is one.
+    pub fn updates_checked(&mut self, asked: bool, models: Result<Updated, Problem>, app: Result<Option<String>, Problem>) {
+        let mut problems = vec![];
+        let models = models.unwrap_or_else(|problem| {
+            problems.push(problem);
+            Updated::default()
+        });
+        let app = app.unwrap_or_else(|problem| {
+            problems.push(problem);
+            None
+        });
+        problems.iter().for_each(|problem| eprintln!("updates: {problem}"));
+
+        let new_models = !models.files.is_empty();
+        if new_models {
+            self.devices.refresh_models(models.files);
+            if let Some(voice) = self.voice.clone().filter(|v| !self.listening && self.devices.is_installed(v.file)) {
+                self.devices.prepare(voice);
             }
-            Ok(updated) if asked && updated.needs_newer_app => (Icon::Alert, "A newer model is available", "It needs a newer Say It Down", 6, false),
-            Ok(_) if asked => (Icon::Check, "Speech models are up to date", "", 4, false),
-            Err(problem) => {
-                eprintln!("updates: {problem}");
-                if !asked {
-                    return;
-                }
-                (Icon::Alert, "Couldn't check for updates", "Check your internet connection", 6, true)
-            }
-            Ok(_) => return,
+        }
+        if let Some(version) = app {
+            return self.newer_found(version, asked);
+        }
+        if asked && matches!(self.newer, Some(Newer::Installed(_))) {
+            return self.tell_of_newer();
+        }
+        let (icon, title, detail, seconds, problem) = if new_models {
+            (Icon::Check, "Speech models updated", "", 4, false)
+        } else if !asked {
+            return;
+        } else if !problems.is_empty() {
+            (Icon::Alert, "Couldn't check for updates", "Check your internet connection", 6, true)
+        } else if models.needs_newer_app {
+            (Icon::Alert, "A newer model is available", "It needs a newer Say It Down", 6, false)
+        } else {
+            (Icon::Check, "Everything is up to date", "", 4, false)
         };
         let mut view = View::new(icon, &self.label(), title, detail);
         view.problem = problem;
         self.tell(view, seconds, None);
+    }
+
+    fn newer_found(&mut self, version: String, asked: bool) {
+        if let Some(Newer::Installing { shown, .. }) = &mut self.newer {
+            *shown |= asked;
+            if asked {
+                self.notice = None;
+            }
+            return;
+        }
+        self.newer = Some(Newer::Found(version));
+        if self.keeps_updated && self.devices.updates_silently() {
+            self.install_update(asked);
+        } else if asked {
+            self.tell_of_newer();
+        } else {
+            self.tells_of_newer = true;
+        }
+    }
+
+    fn install_update(&mut self, shown: bool) {
+        let Some(Newer::Found(version)) = self.newer.clone() else { return };
+        self.newer = Some(Newer::Installing { version, shown });
+        self.newer_progress = (0, 0);
+        self.tells_of_newer = false;
+        if shown {
+            self.notice = None;
+        }
+        self.devices.install_update();
+    }
+
+    pub fn app_installed(&mut self, result: Result<(), Problem>) {
+        let Some(Newer::Installing { version, shown }) = self.newer.take() else { return };
+        let Err(problem) = result else {
+            self.newer = Some(Newer::Installed(version));
+            self.tells_of_newer = true;
+            return;
+        };
+        eprintln!("update: {problem}");
+        self.newer = Some(Newer::Found(version));
+        let is_offline = matches!(problem, Problem::Network(_));
+        // Without the internet, the next check tries again
+        if !shown && (is_offline || !self.is_idle()) {
+            return;
+        }
+        let (advice, button, action) = if is_offline {
+            ("Check your internet connection", "Retry", Action::UpdateApp)
+        } else {
+            ("You can download the new version yourself", "Download", Action::OpenDownloads)
+        };
+        let mut view = View::new(Icon::Alert, &self.label(), "Couldn't update Say It Down", advice);
+        (view.problem, view.action) = (true, button);
+        self.tell(view, 30, Some(action));
+    }
+
+    /// Whether a message disturbs nothing, and nothing is about to take its place.
+    fn is_idle(&self) -> bool {
+        let is_downloading = self.downloads.values().any(|d| d.problem.is_none());
+        let is_busy = self.listening || self.finishing || self.held_since.is_some() || self.meeting.is_some() || self.awaited.is_some();
+        !is_busy && !is_downloading && self.notice.is_none() && self.devices.blocked().is_none()
+    }
+
+    fn may_restart(&self) -> bool {
+        self.meeting.is_none() && self.awaited.is_none()
+    }
+
+    fn tell_of_newer(&mut self) {
+        self.tells_of_newer = false;
+        let (icon, title, detail, button, action) = match &self.newer {
+            Some(Newer::Found(version)) => (Icon::Download, format!("Say It Down {version} is available"), "", "Update", Some(Action::UpdateApp)),
+            Some(Newer::Installed(version)) => {
+                let restart = self.may_restart().then_some(Action::Restart);
+                let button = if restart.is_some() { "Restart" } else { "" };
+                (Icon::Check, format!("Say It Down {version} is ready"), "It is used from the next start", button, restart)
+            }
+            _ => return,
+        };
+        let mut view = View::new(icon, &self.label(), title, detail);
+        view.action = button;
+        self.tell(view, 30, action);
     }
 
     // What the button shows ----------------------------------------------------------------------------------------
@@ -829,6 +974,13 @@ impl<D: Devices> Controller<D> {
                 }
             }
             Some(Action::CancelMeeting) => self.cancel_meeting(),
+            Some(Action::UpdateApp) => self.install_update(true),
+            Some(Action::Restart) if self.may_restart() => self.devices.restart(),
+            Some(Action::Restart) => {}
+            Some(Action::OpenDownloads) => {
+                self.notice = None;
+                self.devices.open_downloads();
+            }
             None => {}
         }
     }
@@ -896,6 +1048,14 @@ impl<D: Devices> Controller<D> {
             return (notice.view.clone(), notice.action.clone());
         }
 
+        if let Some(Newer::Installing { version, shown: true }) = &self.newer {
+            let (done, total) = self.newer_progress;
+            let (detail, progress) = describe_download(done, total);
+            let mut view = View::new(Icon::Download, &label, format!("Updating to {version}"), detail);
+            (view.open, view.progress) = (true, Some(progress));
+            return (view, None);
+        }
+
         let Some(voice) = &self.voice else { return (self.unsupported(), None) };
 
         if let Some(download) = self.downloads.get(voice.file) {
@@ -943,6 +1103,7 @@ mod tests {
         blocked: Option<Blocked>,
         no_microphone: bool,
         no_voice_prints: bool,
+        updates_silently: bool,
     }
 
     impl Fake {
@@ -983,8 +1144,20 @@ mod tests {
         fn download(&mut self, voice: Voice) {
             self.note(format!("download {}", voice.file));
         }
-        fn check_updates(&mut self, asked: bool) {
-            self.note(format!("updates {asked}"));
+        fn check_updates(&mut self, asked: bool, app: bool) {
+            self.note(format!("updates {asked}{}", if app { "" } else { " without app" }));
+        }
+        fn updates_silently(&self) -> bool {
+            self.updates_silently
+        }
+        fn install_update(&mut self) {
+            self.note("install update");
+        }
+        fn restart(&mut self) {
+            self.note("restart");
+        }
+        fn open_downloads(&mut self) {
+            self.note("downloads");
         }
         fn type_text(&mut self, text: String) {
             self.note(format!("type '{text}'"));
@@ -1515,18 +1688,146 @@ mod tests {
         let mut c = Controller::new(fake, english(), Shortcut { keys: "", works: None }, true);
         c.tick(at(150), None);
         c.tick(at(300), None);
-        c.updates_checked(false, Ok(Updated::default()));
+        c.updates_checked(false, Ok(Updated::default()), Ok(None));
         assert_eq!(c.view().title, "English", "silent when nothing changed");
-        c.updates_checked(false, Err(Problem::Network("offline".into())));
+        c.updates_checked(false, Err(offline()), Err(offline()));
         assert_eq!(c.view().title, "English", "silent when offline");
         c.tick(at(24 * 3600 * 1000 + 200), None);
         assert_eq!(log(&mut c), ["prepare en", "updates false", "updates false"]);
 
         c.check_updates();
         assert_eq!(c.view().title, "Checking for updates…");
-        c.updates_checked(true, Ok(Updated { files: vec!["en-ru-uk.tzf".into()], needs_newer_app: false }));
+        c.updates_checked(true, Ok(Updated { files: vec!["en-ru-uk.tzf".into()], needs_newer_app: false }), Ok(None));
         assert_eq!(c.view().title, "Speech models updated");
         assert_eq!(log(&mut c), ["updates true", "refresh en-ru-uk.tzf", "prepare en"]);
+    }
+
+    fn offline() -> Problem {
+        Problem::Network("offline".into())
+    }
+
+    fn newer(c: &mut Controller<Fake>, asked: bool) {
+        c.updates_checked(asked, Ok(Updated::default()), Ok(Some("0.3.0".into())));
+    }
+
+    #[test]
+    fn says_what_a_check_found() {
+        let mut c = ready(true);
+        c.updates_checked(true, Ok(Updated::default()), Ok(None));
+        assert_eq!(c.view().title, "Everything is up to date");
+        c.updates_checked(true, Ok(Updated::default()), Err(offline()));
+        assert_eq!((c.view().title.as_str(), c.view().problem), ("Couldn't check for updates", true));
+        c.updates_checked(true, Ok(Updated { files: vec![], needs_newer_app: true }), Ok(None));
+        assert_eq!(c.view().title, "A newer model is available");
+        c.updates_checked(true, Ok(Updated { files: vec![], needs_newer_app: true }), Ok(Some("0.3.0".into())));
+        assert_eq!(c.view().title, "Say It Down 0.3.0 is available");
+    }
+
+    #[test]
+    fn updates_itself_and_says_so_when_nothing_else_goes_on() {
+        let mut c = ready(true);
+        c.devices.updates_silently = true;
+        newer(&mut c, false);
+        assert_eq!(log(&mut c), ["install update"]);
+        assert_eq!(c.view().title, "English", "silent while it installs");
+        c.hold(true);
+        c.app_installed(Ok(()));
+        c.tick(at(2000), None);
+        assert_eq!(c.view().title, "One moment…", "not while the user talks");
+        c.let_go(false);
+        c.microphone_stopped(None);
+        c.heard(Heard::Stopped);
+        c.tick(at(20_000), None);
+        assert_eq!((c.view().title.as_str(), c.view().action), ("Say It Down 0.3.0 is ready", "Restart"));
+        log(&mut c);
+        c.act();
+        assert_eq!(log(&mut c), ["restart"]);
+        c.tick(at(60_000), None);
+        assert_eq!(c.view().title, "English", "once is enough");
+        c.updates_checked(true, Ok(Updated::default()), Ok(None));
+        assert_eq!(c.view().action, "Restart", "but also when asked");
+    }
+
+    #[test]
+    fn asks_before_an_update_where_the_system_would_ask() {
+        let mut c = ready(true);
+        newer(&mut c, false);
+        c.tick(at(2000), None);
+        assert_eq!((c.view().title.as_str(), c.view().action), ("Say It Down 0.3.0 is available", "Update"));
+        assert_eq!(log(&mut c), Vec::<String>::new());
+        c.act();
+        assert_eq!(log(&mut c), ["install update"]);
+        c.download_progress(APP, 5_000_000, 20_000_000);
+        let view = c.view();
+        assert_eq!((view.title.as_str(), view.detail.as_str(), view.progress), ("Updating to 0.3.0", "Downloading, 5 of 20 MB", Some(0.25)));
+        newer(&mut c, false);
+        assert_eq!(log(&mut c), Vec::<String>::new(), "not twice");
+        c.app_installed(Ok(()));
+        c.tick(at(3000), None);
+        assert_eq!(c.view().action, "Restart");
+    }
+
+    #[test]
+    fn tells_of_an_update_after_a_download() {
+        let mut c = Controller::new(Fake::default(), english(), Shortcut { keys: "", works: None }, true);
+        c.tick(at(1000), None);
+        newer(&mut c, false);
+        c.tick(at(2000), None);
+        assert_eq!(c.view().title, "English isn't downloaded yet");
+        c.devices.installed.push("en-ru-uk.tzf".into());
+        c.downloaded(c.voice.clone().unwrap(), Ok(()));
+        c.tick(at(3000), None);
+        assert_eq!(c.view().title, "English is ready");
+        c.tick(at(8000), None);
+        assert_eq!(c.view().title, "Say It Down 0.3.0 is available");
+    }
+
+    #[test]
+    fn leaves_the_app_as_it_is_if_the_user_wants_that() {
+        let mut c = ready(true);
+        c.devices.updates_silently = true;
+        c.set_keeps_updated(false);
+        c.tick(at(25 * 3600 * 1000), None);
+        assert_eq!(log(&mut c), ["updates false without app"]);
+        c.check_updates();
+        newer(&mut c, true);
+        assert_eq!(log(&mut c), ["updates true"], "asks before it installs");
+        assert_eq!(c.view().action, "Update");
+    }
+
+    #[test]
+    fn a_meeting_is_not_ended_by_an_update() {
+        let mut c = ready(true);
+        c.devices.updates_silently = true;
+        newer(&mut c, false);
+        c.start_meeting(None);
+        c.app_installed(Ok(()));
+        c.tick(at(20_000), None);
+        assert!(c.view().title.starts_with("Writing"), "{}", c.view().title);
+        c.updates_checked(true, Ok(Updated::default()), Ok(None));
+        assert_eq!((c.view().title.as_str(), c.view().action), ("Say It Down 0.3.0 is ready", ""));
+        log(&mut c);
+        c.act();
+        assert_eq!(log(&mut c), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_failed_update_can_be_tried_again_or_downloaded() {
+        let mut c = ready(true);
+        c.devices.updates_silently = true;
+        newer(&mut c, false);
+        c.app_installed(Err(offline()));
+        assert_eq!(c.view().title, "English", "silent: the next check tries again");
+        newer(&mut c, true);
+        c.app_installed(Err(offline()));
+        assert_eq!((c.view().title.as_str(), c.view().action), ("Couldn't update Say It Down", "Retry"));
+        log(&mut c);
+        c.act();
+        assert_eq!(log(&mut c), ["install update"]);
+        c.app_installed(Err(Problem::Disk(std::io::Error::other("read-only"))));
+        assert_eq!(c.view().action, "Download");
+        c.act();
+        assert_eq!(log(&mut c), ["downloads"]);
     }
 
     #[test]

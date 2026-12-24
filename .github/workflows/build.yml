@@ -17,6 +17,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: never
+  # Only the files of a release update themselves, not those of a pull request
+  UPDATES: ${{ github.event_name == 'push' && '1' || '' }}
 
 jobs:
   version:
@@ -49,6 +51,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked -p say-it-down
       - run: cargo build --release --locked -p say-it-down
+        env:
+          SAY_IT_DOWN_UPDATES: ${{ env.UPDATES }}
       - uses: actions/upload-artifact@v7
         with:
           name: say-it-down-windows
@@ -72,6 +76,8 @@ jobs:
       - name: Shortcut and typing on X11
         run: xvfb-run -a cargo test --locked -p say-it-down --test x11 -- --ignored --test-threads 1 --skip the_app
       - run: cargo build --release --locked -p say-it-down
+        env:
+          SAY_IT_DOWN_UPDATES: ${{ env.UPDATES }}
       - run: cargo install --locked cargo-deb cargo-generate-rpm
       - run: cargo deb -p say-it-down --no-build --no-strip && cargo generate-rpm -p app
       - uses: actions/upload-artifact@v7
@@ -106,6 +112,8 @@ jobs:
           retention-days: 7
       - run: packaging/mac.sh
         if: always()
+        env:
+          SAY_IT_DOWN_UPDATES: ${{ env.UPDATES }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:

@@ -39,6 +39,7 @@ fn views() -> Vec<View> {
         View { progress: Some(0.62), ..view(Icon::Download, "FA", "Persian isn't downloaded yet", "Downloading, 21 of 34 MB") },
         View { problem: true, action: "Retry", ..view(Icon::Alert, "FA", "Couldn't download Persian", "Check your internet connection") },
         View { problem: true, action: "Settings", ..view(Icon::Alert, "EN", "Can't use the microphone", "Is it connected and allowed?") },
+        View { action: "Restart", ..view(Icon::Check, "EN", "Say It Down 0.3.0 is ready", "It is used from the next start") },
         view(Icon::MicOff, "CY", "Welsh isn't supported", "There is no speech model for it"),
     ]
 }
@@ -51,6 +52,9 @@ fn main() {
     button.set_placed(true);
     button.show().unwrap();
     settings.set_push_to_talk(true);
+    settings.set_can_update(true);
+    settings.set_updates_silently(true);
+    settings.set_keep_updated(true);
     settings.set_has_meetings(true);
     settings.set_remember_voices(true);
     settings.set_people(ModelRc::new(VecModel::from_iter(["Sara".into(), "Tom".into()])));

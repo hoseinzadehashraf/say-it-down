@@ -25,7 +25,7 @@ export component Tray inherits SystemTrayIcon {
         if root.has-meetings: MenuItem { title: "Meetings"; activated => { root.meetings-clicked(); } }
         if root.in-meeting: MenuItem { title: "Stop meeting"; activated => { root.stop-clicked(); } }
         MenuItem { title: "Settings"; activated => { root.settings-clicked(); } }
-        MenuItem { title: "Check for model updates"; activated => { root.update-clicked(); } }
+        MenuItem { title: "Check for updates"; activated => { root.update-clicked(); } }
         MenuSeparator {}
         MenuItem { title: "Quit Say It Down"; activated => { root.quit-clicked(); } }
     }

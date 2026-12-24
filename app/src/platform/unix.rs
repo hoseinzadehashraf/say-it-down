@@ -28,6 +28,20 @@ pub fn open_file(path: &Path) {
     let _ = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" }).arg(path).spawn();
 }
 
+/// In the browser.
+pub fn open_page(address: &str) {
+    open_file(Path::new(address));
+}
+
+/// Runs a program of the system to its end.
+pub fn run(command: &mut std::process::Command) -> std::io::Result<()> {
+    let output = command.output()?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(std::io::Error::other(format!("{}: {}, {}", command.get_program().display(), output.status, String::from_utf8_lossy(&output.stderr).trim())))
+}
+
 /// Only the rights of the file protect it here: see `write_private`.
 pub fn protect(secret: &[u8]) -> std::io::Result<Vec<u8>> {
     Ok(secret.into())

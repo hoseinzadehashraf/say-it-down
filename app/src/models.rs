@@ -82,16 +82,14 @@ pub(crate) fn session() -> &'static attohttpc::Session {
     &SESSION
 }
 
-impl HuggingFace {
-    fn get(address: String) -> Result<attohttpc::Response, Problem> {
-        session()
-            .get(address)
-            .connect_timeout(STALL_LIMIT)
-            .read_timeout(STALL_LIMIT)
-            .send()
-            .and_then(|r| r.error_for_status())
-            .map_err(|e| Problem::Network(e.to_string()))
-    }
+pub(crate) fn get(address: String) -> Result<attohttpc::Response, Problem> {
+    session()
+        .get(address)
+        .connect_timeout(STALL_LIMIT)
+        .read_timeout(STALL_LIMIT)
+        .send()
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| Problem::Network(e.to_string()))
 }
 
 impl Host for HuggingFace {
@@ -106,7 +104,7 @@ impl Host for HuggingFace {
         struct Lfs {
             oid: String,
         }
-        let text = Self::get(format!("{HOST}api/models/{REPOSITORY}/tree/main/models"))?.text().map_err(|e| Problem::Network(e.to_string()))?;
+        let text = get(format!("{HOST}api/models/{REPOSITORY}/tree/main/models"))?.text().map_err(|e| Problem::Network(e.to_string()))?;
         let entries: Vec<Entry> = serde_json::from_str(&text).map_err(|e| Problem::Network(e.to_string()))?;
         Ok(entries
             .into_iter()
@@ -118,11 +116,11 @@ impl Host for HuggingFace {
     }
 
     fn open(&self, file: &str) -> Result<Box<dyn Read>, Problem> {
-        Ok(Box::new(Self::get(format!("{HOST}{REPOSITORY}/resolve/main/models/{file}.gz"))?))
+        Ok(Box::new(get(format!("{HOST}{REPOSITORY}/resolve/main/models/{file}.gz"))?))
     }
 
     fn open_voice_prints(&self) -> Result<Box<dyn Read>, Problem> {
-        Ok(Box::new(Self::get(format!("{HOST}{VOICE_PRINTS_FROM}{VOICE_PRINTS}"))?))
+        Ok(Box::new(get(format!("{HOST}{VOICE_PRINTS_FROM}{VOICE_PRINTS}"))?))
     }
 }
 
@@ -312,7 +310,7 @@ impl ModelStore {
 }
 
 /// Downloads a file, and fails if it is not the one that was wanted.
-fn receive(mut from: Box<dyn Read>, to: &Path, name: &str, wanted: &HostFile, progress: &dyn Fn(u64)) -> Result<(), Problem> {
+pub(crate) fn receive(mut from: Box<dyn Read>, to: &Path, name: &str, wanted: &HostFile, progress: &dyn Fn(u64)) -> Result<(), Problem> {
     let mut to = File::create(to)?;
     let mut hash = Sha256::new();
     let mut buffer = vec![0; 1 << 16];

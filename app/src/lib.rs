@@ -13,5 +13,6 @@ pub mod transcripts;
 pub mod translate;
 pub mod typist;
 pub mod ui;
+pub mod updater;
 pub mod voiceprint;
 pub mod voices;

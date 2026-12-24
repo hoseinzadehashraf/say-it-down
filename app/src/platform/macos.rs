@@ -1,7 +1,8 @@
-use super::unix::{home, lock};
+use super::unix::{home, lock, run};
 use super::{Area, Press};
 use crate::controller::Blocked;
 use crate::typist::{Keys, Sent};
+use crate::updater;
 use crate::voices::Language;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
@@ -308,6 +309,69 @@ fn open(page: &str) {
     let _ = Command::new("open").arg(format!("x-apple.systempreferences:com.apple.preference.security?{page}")).spawn();
 }
 
+// Updates of the app ---------------------------------------------------------------------------------------------------
+
+/// The user has to allow the new version to type, so they choose when.
+pub const UPDATES_SILENTLY: bool = false;
+
+/// "Say It Down.app", with this program in Contents/MacOS.
+fn bundle_of(program: &Path) -> Option<&Path> {
+    program.ancestors().nth(3).filter(|b| b.extension().is_some_and(|e| e == "app"))
+}
+
+/// Next to the app, so that it can be renamed; the Finder doesn't show it.
+fn beside(bundle: &Path, what: &str) -> PathBuf {
+    bundle.with_file_name(format!(".Say It Down {what}.app"))
+}
+
+pub fn package_of(program: &Path) -> Option<&'static str> {
+    bundle_of(program).map(|_| ".dmg")
+}
+
+pub fn tidy_after_update(program: &Path) {
+    if let Some(bundle) = bundle_of(program) {
+        updater::remove(&beside(bundle, "old"));
+    }
+}
+
+/// Copies the app out of a disk image.
+fn unpack(image: &Path, to: &Path) -> std::io::Result<()> {
+    let volume = image.with_extension("volume");
+    std::fs::create_dir_all(&volume)?;
+    run(Command::new("hdiutil").args(["attach", "-quiet", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"]).arg(&volume).arg(image))?;
+    let copied = run(Command::new("ditto").arg(volume.join("Say It Down.app")).arg(to));
+    if let Err(e) = run(Command::new("hdiutil").args(["detach", "-quiet", "-force"]).arg(&volume)) {
+        eprintln!("update: {e}");
+    }
+    copied
+}
+
+pub fn install_app(package: &Path, program: &Path, version: &str) -> std::io::Result<()> {
+    let bundle = bundle_of(program).ok_or_else(|| std::io::Error::other("not in an app"))?;
+    let (new, old) = (beside(bundle, "new"), beside(bundle, "old"));
+    updater::remove(&new);
+    let result = unpack(package, &new)
+        .and_then(|()| run(Command::new("codesign").args(["--verify", "--strict"]).arg(&new)))
+        .and_then(|()| updater::starts(&new.join("Contents/MacOS/say-it-down"), version))
+        .and_then(|()| updater::swap(&new, bundle, &old));
+    updater::remove(&new);
+    result
+}
+
+/// Through the system, so that it asks for permissions in the name of the app.
+pub fn restart(program: &Path) -> std::io::Result<()> {
+    let bundle = bundle_of(program).ok_or_else(|| std::io::Error::other("not in an app"))?;
+    run(Command::new("open").arg("-n").arg(bundle).args(["--args", super::RESTARTED]))
+}
+
+/// Without an Apple certificate, the Mac takes each version for another app. The list still shows the old one as
+/// allowed, which does nothing and keeps the Mac from asking again: take it out.
+pub fn new_version_starts() {
+    if let Err(e) = run(Command::new("tccutil").args(["reset", "Accessibility", APP_ID])) {
+        eprintln!("permissions: {e}");
+    }
+}
+
 // Starting with the Mac ------------------------------------------------------------------------------------------------
 
 /// A "launch agent" of the user, which System Settings lists under Login Items.
@@ -373,6 +437,29 @@ mod tests {
         assert_eq!((persian.tag.as_str(), persian.name.as_str()), ("fa", "Persian"));
         assert!(persian.voice().is_some());
         assert_eq!(language("zh-Hans").name, "Chinese");
+    }
+
+    #[test]
+    fn takes_a_new_version_out_of_its_disk_image() {
+        let folder = tempfile::tempdir().unwrap();
+        let write = |app: &Path, content: &str| {
+            std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+            std::fs::write(app.join("Contents/MacOS/say-it-down"), content).unwrap();
+        };
+        let (source, bundle) = (folder.path().join("source"), folder.path().join("Applications/Say It Down.app"));
+        write(&source.join("Say It Down.app"), "new");
+        write(&bundle, "old");
+        let program = bundle.join("Contents/MacOS/say-it-down");
+        assert_eq!(package_of(&program), Some(".dmg"));
+        assert_eq!(package_of(Path::new("/usr/local/bin/say-it-down")), None);
+
+        let image = folder.path().join("say-it-down.dmg");
+        run(Command::new("hdiutil").args(["create", "-quiet", "-volname", "Say It Down", "-srcfolder"]).arg(&source).arg(&image)).unwrap();
+        unpack(&image, &beside(&bundle, "new")).unwrap();
+        updater::swap(&beside(&bundle, "new"), &bundle, &beside(&bundle, "old")).unwrap();
+        assert_eq!(std::fs::read_to_string(&program).unwrap(), "new");
+        tidy_after_update(&program);
+        assert_eq!(std::fs::read_dir(bundle.parent().unwrap()).unwrap().count(), 1);
     }
 
     #[test]
