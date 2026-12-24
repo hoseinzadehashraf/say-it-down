@@ -1,8 +1,8 @@
-//! Draws every state of the button, the settings and a meeting, light and dark, into one picture:
+//! Draws every state of the button, the settings and the window with the meetings, light and dark, into one picture:
 //! cargo run --example preview -- preview.png
 
 use say_it_down::controller::{Icon, View};
-use say_it_down::ui::{FloatingButton, MeetingItem, MeetingsWindow, Palette, SettingsWindow, TextRow, Theme, show};
+use say_it_down::ui::{FloatingButton, MeetingItem, MeetingsWindow, Palette, SettingsWindow, SpeakerRow, TextRow, Theme, show};
 use slint::language::ColorScheme;
 use slint::{ComponentHandle, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
@@ -68,10 +68,13 @@ fn main() {
         item("2026-03-02 14.30 meeting", "2026-03-02 14:30 · Sara, Me", false),
     ];
     meeting.set_meetings(ModelRc::new(VecModel::from_iter(meetings)));
-    meeting.set_chosen(0);
-    meeting.set_in_meeting(true);
-    meeting.set_status("Writing, 12:34".into());
-    let row = |time: &str, name: &str, text: &str| TextRow { time: time.into(), name: name.into(), text: text.into(), ..TextRow::default() };
+    let row = |time: &str, name: &str, text: &str| TextRow {
+        time: time.into(),
+        name: name.into(),
+        text: text.into(),
+        tint: (name != "Me") as i32,
+        ..TextRow::default()
+    };
     let said = |time: &str, name: &str, text: &str, translation: &str| TextRow { translation: translation.into(), ..row(time, name, text) };
     let rows = [
         TextRow { heading: true, ..row("", "", "Meeting on 2026-03-09 at 10:02, in English") },
@@ -87,16 +90,41 @@ fn main() {
     ];
     meeting.set_rows(ModelRc::new(VecModel::from_iter(rows)));
     (meeting.set_name("Budget".into()), meeting.set_new_name("Budget".into()));
-    (meeting.set_has_text(true), meeting.set_is_live(true));
+    let speaker = |name: &str, said: &str, tint| SpeakerRow { name: name.into(), said: said.into(), new_name: "".into(), tint };
+    let speakers = [speaker("Me", "Shall we start? I have three things for today.", 0), speaker("Speaker 1", "Yes. Let me share my screen.", 1)];
+    meeting.set_speakers(ModelRc::new(VecModel::from_iter(speakers)));
+    meeting.set_languages(ModelRc::new(VecModel::from_iter(["Same as the keyboard".into()])));
     meeting.set_translate_languages(ModelRc::new(VecModel::from_iter(["German".into()])));
     meeting.set_translate_status("The text is sent to api.openai.com".into());
-    meeting.set_translating(true);
     meeting.set_translation_in_export(true);
-    meeting.window().set_size(slint::LogicalSize::new(1240.0, 440.0));
+    meeting.set_service_model("a-small-model".into());
+    meeting.window().set_size(slint::LogicalSize::new(1240.0, 520.0));
     meeting.show().unwrap();
 
+    // What the window with the meetings shows, one after the other
+    let pages: [fn(&MeetingsWindow); 6] = [
+        |w| {
+            (w.set_has_text(true), w.set_is_live(true), w.set_in_meeting(true), w.set_translating(true));
+            (w.set_chosen(0), w.set_status("Writing, 12:34".into()));
+        },
+        |w| (w.set_has_text(false), w.set_in_meeting(false), w.set_translating(false), w.set_chosen(-1)).0,
+        |w| {
+            (w.set_is_import(true), w.set_in_meeting(true), w.set_status("Importing, 12:34 of 58:34".into()), w.set_progress(0.21));
+            (w.set_has_text(true), w.set_is_live(false), w.set_chosen(1), w.set_message("The names are in the text.".into()));
+        },
+        |w| {
+            (w.set_in_meeting(false), w.set_progress(-1.0), w.set_message("".into()), w.set_deleting(true), w.set_translating(true));
+            (w.set_untranslated(12), w.set_translate_trouble(true), w.set_translate_status("api.openai.com doesn't accept the key".into()));
+        },
+        |w| (w.set_deleting(false), w.set_translating(false), w.set_naming(true)).0,
+        |w| {
+            (w.set_naming(false), w.set_translating(true), w.set_translate_trouble(false), w.set_untranslated(0), w.set_setting_up(true));
+            w.set_translate_status("The text is sent to api.openai.com".into());
+        },
+    ];
     let views = views();
-    let turns = views.len() + 2;
+    let before = views.len() + 2;
+    let turns = before + pages.len();
     let pictures = Rc::new(RefCell::new(Vec::<SharedPixelBuffer<Rgba8Pixel>>::new()));
     let step = std::cell::Cell::new(0);
     let timer = Timer::default();
@@ -107,7 +135,7 @@ fn main() {
         if i > 0 {
             let window = match (i - 1) % turns {
                 turn if turn < views.len() => button.window(),
-                turn if turn == views.len() => settings.window(),
+                turn if turn < before => settings.window(),
                 _ => meeting.window(),
             };
             taken.borrow_mut().push(window.take_snapshot().unwrap());
@@ -123,9 +151,15 @@ fn main() {
         settings.global::<Palette>().set_color_scheme(scheme);
         meeting.global::<Theme>().set_dark(is_dark);
         meeting.global::<Palette>().set_color_scheme(scheme);
-        if let Some(view) = views.get(i % turns) {
+        let turn = i % turns;
+        settings.set_showing_people(turn == views.len() + 1);
+        if let Some(view) = views.get(turn) {
             show(&button, view);
             button.set_level(0.6);
+        } else if turn >= before {
+            meeting.set_setting_up(false);
+            meeting.set_is_import(false);
+            pages[turn - before](&meeting);
         }
     });
     slint::run_event_loop_until_quit().unwrap();

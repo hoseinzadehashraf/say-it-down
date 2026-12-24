@@ -6,10 +6,8 @@ use crate::transcripts::{Line, Saved, export, list, name_of, name_speakers, read
 
 /// The first in the list of languages for a meeting.
 const AS_KEYBOARD: &str = "Same as the keyboard";
-/// In logical pixels, once there is a text to show.
+/// In logical pixels, without a translation.
 pub(super) const WIDE: f32 = 940.0;
-/// Without a text.
-pub(super) const LIST: f32 = 320.0;
 /// What the translation adds.
 pub(super) const SECOND: f32 = 420.0;
 
@@ -24,6 +22,8 @@ pub struct Meetings {
     pub(super) live: RefCell<Option<Live>>,
     /// The meeting that has just ended: its text is shown from the end, where the new lines are.
     ended: RefCell<Option<PathBuf>>,
+    /// The window has got its room for the translation. What the user makes of it then stays.
+    pub(super) widened: Cell<bool>,
 }
 
 /// The text of the meeting that is being written.
@@ -32,16 +32,42 @@ pub(super) struct Live {
     pub(super) rows: Rc<VecModel<TextRow>>,
     /// Whether the translations that are in the text go out at the end.
     pub(super) takes_out: bool,
-    /// Who said the last line.
-    last: String,
+    who: Who,
     /// How many rows at the end may still change.
     hearing: usize,
+}
+
+/// Who has spoken in a text until now.
+#[derive(Clone, Default)]
+struct Who {
+    /// The last one, who is not named again.
+    last: String,
+    /// In the order in which they came.
+    seen: Vec<String>,
+}
+
+impl Who {
+    /// For `Theme.speaker`: each of them has another colour, until there are too many.
+    fn tint(&mut self, name: &str) -> i32 {
+        const COLOURS: usize = 5;
+        match name {
+            "" | "Others" => -1,
+            "Me" => 0,
+            _ => {
+                let i = self.seen.iter().position(|seen| seen == name).unwrap_or_else(|| {
+                    self.seen.push(name.into());
+                    self.seen.len() - 1
+                });
+                (i % COLOURS) as i32 + 1
+            }
+        }
+    }
 }
 
 impl Live {
     /// Returns the translation that it had while it was being said, or an empty text.
     fn add(&mut self, line: &Line) -> slint::SharedString {
-        let row = row(line, &mut self.last);
+        let row = row(line, &mut self.who);
         let first = self.rows.row_count() - self.hearing;
         let early = self.rows.iter().skip(first).find(|old| begins_alike(&old.text, &row.text)).map(|old| old.translation);
         self.rows.insert(first, row);
@@ -49,7 +75,7 @@ impl Live {
     }
 
     fn hear(&mut self, lines: &[Line]) {
-        let last = &mut self.last.clone();
+        let who = &mut self.who.clone();
         let first = self.rows.row_count() - self.hearing;
         let old: Vec<TextRow> = self.rows.iter().skip(first).collect();
         // The translation stays until there is one of the longer text
@@ -57,7 +83,7 @@ impl Live {
             let same = old.iter().find(|old| begins_alike(&old.text, &new.text)).or(old.get(i).filter(|old| old.time == new.time));
             same.map(|old| old.translation.clone()).unwrap_or_default()
         };
-        let new = lines.iter().map(|line| TextRow { hearing: true, ..row(line, last) }).enumerate();
+        let new = lines.iter().map(|line| TextRow { hearing: true, ..row(line, who) }).enumerate();
         let new: Vec<TextRow> = new.map(|(i, row)| TextRow { translation: early(i, &row), ..row }).collect();
         for (i, row) in new.iter().enumerate() {
             if i < self.hearing { self.rows.set_row_data(first + i, row.clone()) } else { self.rows.push(row.clone()) }
@@ -74,9 +100,9 @@ pub(super) fn begins_alike(a: &str, b: &str) -> bool {
     words.peek().is_some() && words.all(|(a, b)| plain(a) == plain(b))
 }
 
-/// `last`: who said the line before. Who goes on is not named again.
-fn row(line: &Line, last: &mut String) -> TextRow {
-    let name = if *last == line.name { "" } else { &line.name };
+/// `who`: of the lines before.
+fn row(line: &Line, who: &mut Who) -> TextRow {
+    let name = if who.last == line.name { "" } else { &line.name };
     let row = TextRow {
         time: line.time.as_str().into(),
         name: name.into(),
@@ -84,9 +110,10 @@ fn row(line: &Line, last: &mut String) -> TextRow {
         heading: line.is_heading(),
         hearing: false,
         right_to_left: is_right_to_left(&line.text),
+        tint: who.tint(&line.name),
         ..TextRow::default()
     };
-    last.clone_from(&line.name);
+    who.last.clone_from(&line.name);
     row
 }
 
@@ -95,9 +122,9 @@ fn is_right_to_left(text: &str) -> bool {
     text.chars().find(|c| c.is_alphabetic()).is_some_and(|c| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}'))
 }
 
-fn rows(lines: &[Line]) -> (Rc<VecModel<TextRow>>, String) {
-    let mut last = String::new();
-    (Rc::new(VecModel::from_iter(lines.iter().map(|line| row(line, &mut last)))), last)
+fn rows(lines: &[Line]) -> (Rc<VecModel<TextRow>>, Who) {
+    let mut who = Who::default();
+    (Rc::new(VecModel::from_iter(lines.iter().map(|line| row(line, &mut who)))), who)
 }
 
 impl App {
@@ -121,6 +148,7 @@ impl App {
                 app.change_settings(|s| s.meeting_language = language);
                 app.use_meeting_language();
             });
+            forward!(window, on_start_page_clicked, |app| app.close_text());
             forward!(window, on_new_clicked, |app| app.control(|c| c.start_meeting(None)));
             forward!(window, on_continue_clicked, |app| {
                 let onto = app.meetings.chosen.borrow().clone();
@@ -232,6 +260,7 @@ impl App {
             window.set_is_ending(controller.is_meeting_ending());
             window.set_is_waiting(controller.is_meeting_awaited());
             window.set_status(controller.meeting_status().into());
+            window.set_progress(controller.meeting_progress().unwrap_or(-1.0));
         });
     }
 
@@ -285,12 +314,13 @@ impl App {
             window.set_is_live(is_live);
             window.set_name(name.as_str().into());
             window.set_new_name(name.as_str().into());
-            let row = |s: crate::transcripts::Speaker| SpeakerRow { name: s.name.into(), said: s.said.into(), new_name: "".into() };
+            let mut who = Who::default();
+            lines.iter().for_each(|line| _ = who.tint(&line.name));
+            let row = |s: crate::transcripts::Speaker| SpeakerRow { tint: who.tint(&s.name), name: s.name.into(), said: s.said.into(), new_name: "".into() };
             window.set_speakers(ModelRc::new(VecModel::from_iter(speakers(lines).into_iter().map(row))));
-            if !window.get_has_text() {
-                window.set_has_text(true);
-                let width = if window.get_translating() { WIDE + SECOND } else { WIDE };
-                resize(window, move |now| now.max(width));
+            window.set_has_text(true);
+            if window.get_translating() && !self.meetings.widened.replace(true) {
+                resize(window, |now| now.max(WIDE + SECOND));
             }
         });
     }
@@ -300,6 +330,9 @@ impl App {
         self.with_meetings(|window| {
             window.set_has_text(false);
             window.set_is_live(false);
+            window.set_naming(false);
+            window.set_deleting(false);
+            window.set_message("".into());
         });
         self.render_list();
     }
@@ -310,8 +343,8 @@ impl App {
         match (progress, &mut *borrowed) {
             (Progress::Began(path, lines), _) => {
                 self.translation.translations.meeting_began(path);
-                let (rows, last) = rows(lines);
-                *borrowed = Some(Live { path: path.clone(), rows, takes_out: false, last, hearing: 0 });
+                let (rows, who) = rows(lines);
+                *borrowed = Some(Live { path: path.clone(), rows, takes_out: false, who, hearing: 0 });
                 drop(borrowed);
                 self.open_meetings();
                 self.choose_meeting(path.clone());
@@ -351,7 +384,12 @@ impl App {
                     self.close_text();
                 }
                 if is_chosen && let End::Silent = end {
-                    self.with_meetings(|w| w.set_message("Nobody spoke, so nothing was added.".into()));
+                    let message = if self.controller.borrow().is_importing() {
+                        "No words were found in the recording. Choose the language that is spoken in it, and import it again."
+                    } else {
+                        "Nobody spoke, so nothing was added."
+                    };
+                    self.with_meetings(|w| w.set_message(message.into()));
                 }
             }
             _ => {}
@@ -436,6 +474,7 @@ impl App {
             self.translation.translator.forget(path);
             if is_chosen {
                 self.close_text();
+                self.with_meetings(|w| w.set_message(format!("“{}” is in the {}.", name_of(path), platform::BIN).into()));
             }
         }
         self.list_meetings();
@@ -497,8 +536,8 @@ mod tests {
     #[test]
     fn what_is_heard_stays_below_what_is_written() {
         let heading = Line { text: "Meeting on 2026-03-09 at 10:00, in English".into(), ..Line::default() };
-        let (rows, last) = rows(&[heading]);
-        let mut live = Live { path: PathBuf::new(), rows, takes_out: false, last, hearing: 0 };
+        let (rows, who) = rows(&[heading]);
+        let mut live = Live { path: PathBuf::new(), rows, takes_out: false, who, hearing: 0 };
         let seen = |live: &Live| live.rows.iter().map(|r| format!("{}{}:{}", if r.hearing { "~" } else { "" }, r.name, r.text)).skip(1).collect::<Vec<_>>();
         live.hear(&[line("Me", "Shall"), line("Others", "Hm")]);
         assert_eq!(seen(&live), ["~Me:Shall", "~Others:Hm"]);
@@ -515,7 +554,7 @@ mod tests {
 
     #[test]
     fn an_early_translation_stays_with_its_sentence() {
-        let mut live = Live { path: PathBuf::new(), rows: Rc::default(), takes_out: false, last: String::new(), hearing: 0 };
+        let mut live = Live { path: PathBuf::new(), rows: Rc::default(), takes_out: false, who: Who::default(), hearing: 0 };
         let shown = |live: &Live| live.rows.iter().map(|r| r.translation.to_string()).collect::<Vec<_>>();
         live.hear(&[line("Me", "Shall we")]);
         live.rows.set_row_data(0, TextRow { translation: "Sollen wir".into(), ..live.rows.row_data(0).unwrap() });
@@ -525,6 +564,14 @@ mod tests {
         live.hear(&[Line { time: "11:11:11".into(), ..line("Me", "Good, then") }]);
         assert_eq!(shown(&live), ["", ""], "another sentence");
         assert!(begins_alike("Good", "good, then") && !begins_alike("Good then", "Good. Now") && !begins_alike("", "Good"));
+    }
+
+    #[test]
+    fn each_speaker_has_a_colour() {
+        let said = ["Me", "Speaker 2", "Others", "Speaker 1", "Speaker 2", "Me"].map(|name| line(name, "Yes."));
+        assert_eq!(rows(&said).0.iter().map(|r| r.tint).collect::<Vec<_>>(), [0, 1, -1, 2, 1, 0]);
+        let mut who = Who::default();
+        assert_eq!((1..=6).map(|i| who.tint(&format!("Speaker {i}"))).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 1]);
     }
 
     #[test]

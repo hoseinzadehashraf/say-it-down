@@ -44,32 +44,33 @@ that is ready; a keyboard language that has no speech model. A red dot on the ic
 
 ## Writing a meeting
 
-For now this is on Windows only. Open **Meetings** in the settings, or in the menu of the icon by the clock. Then start in
-one of these ways:
+For now this is on Windows only. Choose **Meetings** in the menu of the icon by the clock, or **Open** next to "Meetings
+and recordings" in the settings. Then start in one of these ways:
 
-- **New meeting** begins a new text.
+- **Start meeting** begins a new text. **New meeting**, above the list, brings you to it from anywhere.
 - **Continue** goes on in an earlier one: choose it in the list first. What is new comes under a line with the date.
 - **Import a recording** writes [one that you have already](#importing-a-recording).
 
-The window grows, and shows the text as it is said. Words in italics may still change:
+The window shows the text as it is said. Each speaker has a colour, and words in italics may still change:
 
 ![A meeting while it is written](docs/meeting.png)
 
 What your microphone hears is "Me". The people that your computer plays are told apart by their voices, as "Speaker 1",
-"Speaker 2" and so on. Scroll back to read, and down to the end to go along again. You can close the window: the meeting
-goes on, and **Open** at the round button brings it back.
+"Speaker 2" and so on. Scroll back to read, and choose **Newest words** to go along again. You can also read an earlier
+meeting meanwhile: **Stop meeting** stays above the list. Or close the window: the meeting goes on, and **Open** at the
+round button brings it back.
 
-**Language** is the language of the meeting. Click it and type to search, such as `german`, `deutsch` or `de`. It can be
+**Language that is spoken** is the language of the meeting. Click it and type to search, such as `german`, `deutsch` or `de`. It can be
 another one than that of your keyboard, and is remembered. The first meeting downloads a model for voices (27 MB), and the speech model of the language if you don't have
 it yet. The meeting starts by itself when they are there.
 
-**Stop meeting**, or a click on the round button, ends it. All meetings are in the list, the latest first. Choose one to
-read it, and to:
+**Stop meeting**, or a click on the round button, ends it. All meetings are in the list, the latest first. Choose one, with
+the mouse or the arrow keys, to read it, and to:
 
 - **Change its name**, above the text. At first it is the date and time. You can do this during the meeting too.
 - **Who spoke?** Give the speakers their names, and they go into the text. If one person became two speakers, give both
   the same name. The next meetings [recognise them](#people-it-knows).
-- **Open file** in your text editor, or **Export as Markdown** (`.md`) for notes, wikis and the like.
+- **Export** it as Markdown (`.md`) for notes, wikis and the like, or **Open file** in your text editor.
 - **Delete** it. Say It Down asks first, and the text goes to the Recycle Bin. A file that you exported stays.
 
 The meetings are text files in **Documents › Say It Down**, with the same names as in the list:
@@ -102,7 +103,7 @@ you have changed it meanwhile.
 
 ### Importing a recording
 
-Choose the **Language** that is spoken in it, then **Import a recording**, and a file: a voice message, a recording of your phone, or what a meeting
+Choose the **Language that is spoken** in it, then **Import a recording**, and a file: a voice message, a recording of your phone, or what a meeting
 app has saved. MP3, M4A, WAV, OGG, Opus (such as voice messages of Telegram and WhatsApp), FLAC, AIFF and CAF can be
 read, and the sound of MP4, MOV, WebM and MKV videos.
 
@@ -118,7 +119,7 @@ The recording itself is only read. It is not copied, changed or sent anywhere.
 
 ### Translating a meeting
 
-Switch on **Translate into** and choose a language, before or during the meeting. The window grows, and each sentence gets
+Switch on **Translate into** and choose a language, before or during the meeting. The text gets a second column, and each sentence gets
 its translation next to it, already while it is being said. Both sides are one list, so they always scroll together, and go along
 with the newest words like the text itself.
 
@@ -131,23 +132,24 @@ it asks for:
 - **Model**: its name, as the service writes it. Small and fast ones keep up best. Say It Down asks it to answer without
   thinking first, or with as little as it can.
 
-**Try and save** translates one sentence to see whether it works. **Set up** changes all this later.
+**Try and save** translates one sentence to see whether it works. **Set up**, next to the language, changes all this later,
+and has these switches:
 
 - The translation appears word by word while the service writes it, if the service can do that. "…" at the end means that
   more is coming.
-- **Also unfinished sentences** is ticked at first: a sentence is translated about every 2 seconds while it is being said, in
-  grey, and once more when it is finished. The text can change until then. Untick it to send only finished sentences: that
+- **Also unfinished sentences** is on at first: a sentence is translated about every 2 seconds while it is being said, in
+  grey, and once more when it is finished. The text can change until then. Turn it off to send only finished sentences: that
   takes a few times fewer requests.
 - **What is sent**: the words of each sentence, with a few sentences before it so that the service understands
   them. The sound, the names and the times are not sent. See what the service does with your text, and tell the others.
 - **It may cost money**: the service counts what you send, on your account. A finished sentence is not
   sent twice, but unfinished ones are sent again as they grow.
-- **Earlier meetings** are not sent by themselves. Open one and choose **Translate … lines** if you want that.
+- **Earlier meetings** are not sent by themselves. Open one and choose **Translate** above the text if you want that.
 - If the service can't be reached or refuses, the window says why. The lines wait, and it tries again by itself.
-- **Put the translation into**: choose for **the text file** and **the Markdown** whether they have the translation too. In
-  the text file each sentence gets it on a line below, once the meeting has ended. While the box is ticked, this also
-  goes for each earlier meeting that you open, as far as it is translated. Untick it, and the translation is taken out of
-  the meeting that you have open; others keep theirs. In the Markdown it is a quote below the sentence.
+- **Put it into the text file**: each sentence gets its translation on a line below, once the meeting has ended. While this
+  is on, it also goes for each earlier meeting that you open, as far as it is translated. Turn it off, and the translation
+  is taken out of the meeting that you have open; others keep theirs.
+- **Put it into the Markdown**: when you export a meeting, the translation is a quote below the sentence.
 - Translations are kept until you delete the text of the meeting.
 
 ### People it knows
@@ -163,8 +165,8 @@ start, or after a few sentences: until then they are "Speaker 1", and at the end
 - In 33 recorded meetings, with 35 people who often met again, it knew 56 of 57 people from another meeting, gave nobody a
   wrong name, and took none of 68 strangers for someone it knew. The equipment was much the same in all of them, so
   another headset or a bad connection may make it harder. Check the names if it matters.
-- To forget someone, choose **Forget** next to their name in the settings. To forget all, and keep no voices from then on,
-  turn **Remember voices** off there.
+- To forget someone, choose **Show** next to "It knows … people" in the settings, and **Forget** next to
+  their name. To forget all, and keep no voices from then on, turn **Remember voices** off there.
 
 A voice that can recognise someone is personal data, and in many countries the law protects it specially. Tell the people
 in your meetings that you keep it, and forget those who don't want that.
@@ -176,9 +178,9 @@ in your meetings that you keep it, and forget those who don't want that.
 - **Push to talk**: on, it records only while you hold the shortcut or the button. Off, you start and stop it. On at first.
 - **Start with Windows** (or your Mac, or your computer): opens Say It Down when you sign in. On at first.
 - **Keep Say It Down up to date**: [installs new versions](#updates). On at first.
-- **Meetings**: [writes meetings](#writing-a-meeting), and has the list of them. Windows only.
-- **Remember voices**: [recognises people](#people-it-knows) whom you named in an earlier meeting. Below it are their names,
-  with **Forget** for each. Off, all voices are deleted. On at first. Windows only.
+- **Meetings and recordings**: **Open** [writes meetings](#writing-a-meeting), and has the list of them. Windows only.
+- **Remember voices**: [recognises people](#people-it-knows) whom you named in an earlier meeting. Below it, **Show** has
+  their names. If you turn it off, it asks first, and then deletes all voices. On at first. Windows only.
 - **Check for updates**: looks for better speech models and a newer Say It Down now. It also does so at each start and
   once a day.
 
@@ -247,7 +249,7 @@ Versions up to 0.2.2 can't do this: download a newer one once. One that you buil
 
 ### Remove it
 
-Turn "Start with…" off in the settings, choose **Quit Say It Down**, and delete the app. Its models and settings are in:
+Turn "Start with…" off in the settings, choose **Quit** there, and delete the app. Its models and settings are in:
 
 | System | Folder |
 |---|---|
@@ -291,7 +293,7 @@ Turn "Start with…" off in the settings, choose **Quit Say It Down**, and delet
 | "Couldn't save the meeting" | Check the free space on your disk, and that apps may write in your Documents folder. |
 | "…doesn't accept the key", "…doesn't know this address or model" | The service for the translation refuses. Choose **Set up** next to it. The meeting itself goes on, and so does the translation once it works. |
 | "Couldn't read the recording" | It is damaged, protected against copying, or of a kind that isn't [in the list](#importing-a-recording). Open it in another app, and save it as MP3 or WAV there. |
-| "No words found in the recording" | Usually the **Language** in the window isn't the one that is spoken. Choose the right one and import again. |
+| "No words found in the recording" | Usually the **Language that is spoken** isn't set right. Choose the right one and import again. |
 | "Couldn't read all of the recording" | It is damaged from some place on, as when a phone ran out of power. The text until there is saved. |
 | "Your last meeting was cut off" | The app or the computer stopped during a meeting. Its text is saved: **Open** shows it, and **Continue** goes on in it. |
 | "Can't type into this app" | On Windows, the app runs as administrator. Click another app: your text waits. Or run Say It Down as administrator too. |
@@ -367,7 +369,7 @@ cargo test -p say-it-down
 | `cargo run -p say-it-down --example microphone -- raw` | Shows what the system reports about the microphone, for two seconds. `times` measures how fast it starts, `speakers` tries to record what the speakers play, and nothing tries the app's own code. |
 | `cargo run --release -p say-it-down --example meeting -- <me.wav> <others.wav> <models> <folder> <seconds> [language]` | Writes a meeting from two recordings, in real time or, with 0 seconds, as fast as it can |
 | `cargo run --release -p say-it-down --example import -- <recording> <models> <folder> [language]` | Imports a recording, and shows what is reported and when |
-| `cargo run -p say-it-down --example preview -- preview.png` | Draws every state of the button, the settings and a meeting, as in the pictures above |
+| `cargo run -p say-it-down --example preview -- preview.png` | Draws every state of the button and all pages of the windows, light and dark, as in the pictures above |
 | `say-it-down --test-recording <file.wav> <process id> [<others.wav>]` | Uses a recording (16 kHz mono float) in place of the microphone, types only into that process, and has settings of its own. The second recording is the others in a meeting. |
 
 ### Packages

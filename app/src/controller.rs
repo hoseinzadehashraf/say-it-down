@@ -154,6 +154,13 @@ struct Meeting {
     saves: bool,
 }
 
+impl Meeting {
+    /// Of a recording whose length is known.
+    fn progress(&self) -> Option<f32> {
+        self.read.and_then(|(until, length)| Some((until / length?).min(1.0)))
+    }
+}
+
 /// A model being downloaded, or one whose download failed.
 #[derive(Default)]
 struct Download {
@@ -706,6 +713,14 @@ impl<D: Devices> Controller<D> {
         self.awaited.as_ref().map_or(String::new(), |voice| self.awaited_progress(voice).0)
     }
 
+    /// Of an import, or of what a meeting waits for.
+    pub fn meeting_progress(&self) -> Option<f32> {
+        match &self.meeting {
+            Some(meeting) => meeting.progress(),
+            None => self.awaited.as_ref().map(|voice| self.awaited_progress(voice).1),
+        }
+    }
+
     pub fn stop_meeting(&mut self) {
         if let Some(meeting) = self.meeting.as_mut().filter(|m| !m.ending) {
             meeting.ending = true;
@@ -816,7 +831,7 @@ impl<D: Devices> Controller<D> {
         let mut view = View::new(Icon::Stop, label, title, self.trouble(meeting).unwrap_or(latest));
         view.open = self.now < meeting.shown_until;
         (view.listening, view.purpose) = if meeting.read.is_some() { (false, "Stop the import") } else { (true, "Stop the meeting") };
-        view.progress = meeting.read.and_then(|(until, length)| Some((until / length?).min(1.0)));
+        view.progress = meeting.progress();
         view.action = if meeting.path.is_some() { "Open" } else { "" };
         view
     }

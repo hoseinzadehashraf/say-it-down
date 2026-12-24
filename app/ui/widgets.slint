@@ -1,0 +1,248 @@
+// What the windows are made of.
+import { Theme } from "theme.slint";
+
+// Outlines of 24 x 24, like those of the round button
+export global Icons {
+    out property <string> mic: "M12,2 A3,3 0 0 1 15,5 V11 A3,3 0 0 1 9,11 V5 A3,3 0 0 1 12,2 Z M5,10.5 V11 A7,7 0 0 0 19,11 V10.5 M12,18 V22";
+    out property <string> plus: "M12,5 V19 M5,12 H19";
+    out property <string> stop: "M8,6.5 H16 A1.5,1.5 0 0 1 17.5,8 V16 A1.5,1.5 0 0 1 16,17.5 H8 A1.5,1.5 0 0 1 6.5,16 V8 A1.5,1.5 0 0 1 8,6.5 Z";
+    out property <string> import: "M12,3 V14 M7.5,9.5 L12,14 L16.5,9.5 M4,14 V18 A2,2 0 0 0 6,20 H18 A2,2 0 0 0 20,18 V14";
+    out property <string> export: "M12,14 V3 M7.5,7.5 L12,3 L16.5,7.5 M4,14 V18 A2,2 0 0 0 6,20 H18 A2,2 0 0 0 20,18 V14";
+    out property <string> people: "M9,11 A3.5,3.5 0 1 0 9,4 A3.5,3.5 0 1 0 9,11 Z M2.5,20 V19 A5,5 0 0 1 7.5,14.5 H10.5 A5,5 0 0 1 15.5,19 V20 M16,4.3 A3.5,3.5 0 0 1 16,10.7 M18,14.8 A5,5 0 0 1 21.5,19 V20";
+    out property <string> set-up: "M4,7 H13 M19,7 H20 M16,9.5 A2.5,2.5 0 1 0 16,4.5 A2.5,2.5 0 1 0 16,9.5 Z M4,17 H5 M11,17 H20 M8,19.5 A2.5,2.5 0 1 0 8,14.5 A2.5,2.5 0 1 0 8,19.5 Z";
+    out property <string> back: "M15,5 L8,12 L15,19";
+    out property <string> down: "M12,5 V19 M6,13 L12,19 L18,13";
+}
+
+// Only for the eyes: the words next to it say the same
+export component Glyph inherits Rectangle {
+    in property <string> icon;
+    in property <color> colour: Theme.text;
+    in property <bool> filled;
+    width: 16px;
+    height: 16px;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.colour;
+        stroke-width: 1.5px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        fill: root.filled ? root.colour : transparent;
+        commands: root.icon;
+    }
+}
+
+export enum Kind { normal, main, quiet, danger }
+
+// `main` is what most people want here: at most one in a view. `danger` can't be undone in the app
+export component ActionButton inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> filled;
+    in property <Kind> kind;
+    in property <bool> enabled: true;
+    callback clicked();
+    property <bool> is-strong: root.kind == Kind.main || root.kind == Kind.danger;
+    property <color> ink: root.is-strong ? Theme.on-live : root.kind == Kind.quiet ? Theme.text-quiet : Theme.accent;
+    min-width: label.preferred-width + (root.icon == "" ? 28px : 50px);
+    preferred-width: self.min-width;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    height: 36px;
+    border-radius: 8px;
+    border-width: 2px;
+    border-color: !focus.has-focus ? transparent : root.is-strong ? Theme.text : Theme.accent;
+    background: root.kind == Kind.main ? (touch.has-hover ? Theme.live-hover : Theme.live)
+        : root.kind == Kind.danger ? (touch.has-hover ? Theme.danger-hover : Theme.danger)
+        : root.kind == Kind.quiet ? (touch.has-hover ? Theme.disc-hover : transparent)
+        : touch.has-hover ? Theme.disc-hover : Theme.disc;
+    opacity: !root.enabled ? 0.45 : touch.pressed ? 0.7 : 1;
+    animate background { duration: Theme.animated ? 120ms : 0ms; }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    if root.icon != "": Glyph {
+        x: (root.width - label.preferred-width - 22px) / 2;
+        icon: root.icon;
+        filled: root.filled;
+        colour: root.ink;
+    }
+    label := Text {
+        x: (root.width - self.preferred-width + (root.icon == "" ? 0px : 22px)) / 2;
+        width: self.preferred-width;
+        text: root.text;
+        color: root.ink;
+        font-size: 13px;
+        font-weight: 600;
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+}
+
+component Knob inherits Rectangle {
+    in property <bool> on;
+    in property <bool> pressed;
+    width: 44px;
+    height: 24px;
+    border-radius: 12px;
+    border-width: root.on ? 0px : 1.5px;
+    border-color: Theme.text-quiet;
+    background: root.on ? Theme.accent : transparent;
+    Rectangle {
+        width: root.pressed ? 17px : 13px;
+        height: 13px;
+        border-radius: self.height / 2;
+        x: root.on ? parent.width - self.width - 5.5px : 5.5px;
+        background: root.on ? Theme.surface : Theme.text-quiet;
+        animate x, width { duration: Theme.exit; easing: cubic-bezier(0.33, 1, 0.68, 1); }
+    }
+}
+
+// Only asks to be switched: whoever uses it sets `on`
+export component Toggle inherits Rectangle {
+    in property <string> name;
+    in property <bool> on;
+    callback toggled(bool);
+    width: 52px;
+    height: 32px;
+    border-radius: 16px;
+    border-width: focus.has-focus ? 2px : 0px;
+    border-color: Theme.accent;
+    accessible-role: switch;
+    accessible-label: root.name;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.toggled(!root.on); }
+    Knob { on: root.on; pressed: touch.pressed; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.toggled(!root.on); } }
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) { root.toggled(!root.on); return accept; }
+            return reject;
+        }
+    }
+}
+
+// A line of a card, that is switched on or off as a whole
+export component SwitchRow inherits Rectangle {
+    in property <string> name;
+    in property <string> explanation;
+    in property <bool> asks-first;          // before it goes off: `asked` instead of `toggled`
+    in-out property <bool> on;
+    callback toggled(bool);
+    callback asked();
+
+    function flip() {
+        if (root.on && root.asks-first) { root.asked(); return; }
+        root.on = !root.on;
+        root.toggled(root.on);
+    }
+
+    height: texts.preferred-height + 24px;
+    border-radius: 8px;
+    border-width: 2px;
+    border-color: focus.has-focus ? Theme.accent : transparent;
+    background: touch.has-hover ? Theme.disc : transparent;
+    accessible-role: switch;
+    accessible-label: root.name;
+    accessible-description: root.explanation;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.flip(); }
+
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.flip(); } }
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) { root.flip(); return accept; }
+            return reject;
+        }
+    }
+    texts := VerticalLayout {
+        x: 12px;
+        y: 12px;
+        width: root.width - 84px;
+        height: self.preferred-height;
+        spacing: 2px;
+        Text { text: root.name; color: Theme.text; font-size: 14px; font-weight: 600; }
+        if root.explanation != "": Text { text: root.explanation; color: Theme.text-quiet; font-size: 12px; wrap: word-wrap; }
+    }
+    Knob { x: root.width - self.width - 12px; on: root.on; pressed: touch.pressed; }
+}
+
+// A line of a card with a button, or more
+export component ButtonRow inherits Rectangle {
+    in property <string> name;
+    in property <string> explanation;
+    min-height: line.min-height;
+    line := HorizontalLayout {
+        padding: 12px;
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text { text: root.name; color: Theme.text; font-size: 14px; font-weight: 600; wrap: word-wrap; }
+            if root.explanation != "": Text { text: root.explanation; color: Theme.text-quiet; font-size: 12px; wrap: word-wrap; }
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout { spacing: 8px; @children }
+        }
+    }
+}
+
+export component Card inherits Rectangle {
+    in property <length> inset: 4px;
+    vertical-stretch: 0;
+    background: Theme.surface;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Theme.edge;
+    VerticalLayout { padding: root.inset; @children }
+}
+
+export component Heading inherits Text {
+    color: Theme.text;
+    font-size: 20px;
+    font-weight: 600;
+    wrap: word-wrap;
+    accessible-role: text;
+}
+
+export component Note inherits Text {
+    color: Theme.text-quiet;
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
+export component Progress inherits Rectangle {
+    in property <float> done;               // 0 to 1
+    vertical-stretch: 0;
+    height: 4px;
+    border-radius: 2px;
+    background: Theme.track;
+    clip: true;
+    accessible-role: progress-indicator;
+    accessible-label: "Progress";
+    accessible-value: round(root.done * 100) + "%";
+    Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.done, 0, 1);
+        border-radius: 2px;
+        background: Theme.accent;
+        animate width { duration: Theme.enter; }
+    }
+}

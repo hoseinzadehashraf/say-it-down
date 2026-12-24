@@ -7,12 +7,14 @@ export global Theme {
     out property <duration> enter: animated ? 260ms : 0ms;
     out property <duration> exit: animated ? 170ms : 0ms;
 
+    // Windows have a page, with surfaces on it
+    out property <color> page: dark ? #14191E : #F4F6F9;
     out property <color> surface: dark ? #1B2127 : #FFFFFF;
     out property <color> edge: dark ? #FFFFFF26 : #00000014;
     out property <color> text: dark ? #F1F5F9 : #0F172A;
     out property <color> text-quiet: dark ? #A9B6C6 : #475569;
     out property <color> disc: dark ? #2B333C : #EEF2F6;
-    out property <color> disc-hover: dark ? #36404B : #E1E8EF;
+    out property <color> disc-hover: dark ? #36404B : #E5EBF1;
     out property <color> on-disc: dark ? #E8EEF4 : #1E293B;
     out property <color> live: #0F766E;
     out property <color> live-hover: dark ? #0D8278 : #115E59;
@@ -21,4 +23,17 @@ export global Theme {
     out property <color> track: dark ? #3D4854 : #D5DEE7;
     out property <color> problem: dark ? #FCA5A5 : #B91C1C;
     out property <color> problem-disc: dark ? #43262A : #FEECEC;
+    // Behind white words
+    out property <color> danger: dark ? #C53030 : #B91C1C;
+    out property <color> danger-hover: dark ? #B02A2A : #991B1B;
+
+    // Who speaks: 0 is "Me", then five that take turns, and less than 0 is nobody that we know. The name is always there too
+    pure public function speaker(tint: int) -> color {
+        return tint < 0 ? root.text-quiet : tint == 0 ? root.accent
+            : tint == 1 ? (root.dark ? #93C5FD : #1D4ED8)
+            : tint == 2 ? (root.dark ? #FDBA74 : #9A4A07)
+            : tint == 3 ? (root.dark ? #D8B4FE : #7E22CE)
+            : tint == 4 ? (root.dark ? #F9A8D4 : #BE185D)
+            : (root.dark ? #BEF264 : #3F6212);
+    }
 }

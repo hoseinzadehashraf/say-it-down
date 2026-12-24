@@ -129,7 +129,7 @@ export component LanguageField inherits Rectangle {
                                 accessible-action-default => { root.choose(row); }
                                 Text {
                                     x: 10px;
-                                    width: parent.width - 30px;
+                                    width: parent.width - 14px;
                                     text: root.languages[language];
                                     color: language == root.current ? Theme.accent : Theme.text;
                                     font-weight: language == root.current ? 600 : 400;

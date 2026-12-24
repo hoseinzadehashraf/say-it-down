@@ -1,128 +1,11 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { ActionButton, ButtonRow, Card, Icons, Heading, Kind, Note, SwitchRow } from "widgets.slint";
 
-component Knob inherits Rectangle {
-    in property <bool> on;
-    in property <bool> pressed;
-    width: 44px;
-    height: 24px;
-    border-radius: 12px;
-    border-width: root.on ? 0px : 1.5px;
-    border-color: Theme.text-quiet;
-    background: root.on ? Theme.accent : transparent;
-    Rectangle {
-        width: root.pressed ? 17px : 13px;
-        height: 13px;
-        border-radius: self.height / 2;
-        x: root.on ? parent.width - self.width - 5.5px : 5.5px;
-        background: root.on ? Theme.surface : Theme.text-quiet;
-        animate x, width { duration: Theme.exit; easing: cubic-bezier(0.33, 1, 0.68, 1); }
-    }
-}
-
-// Only asks to be switched: whoever uses it sets `on`
-export component Toggle inherits Rectangle {
-    in property <string> name;
-    in property <bool> on;
-    callback toggled(bool);
-    width: 52px;
-    height: 32px;
-    border-radius: 16px;
-    border-width: focus.has-focus ? 2px : 0px;
-    border-color: Theme.accent;
-    accessible-role: switch;
-    accessible-label: root.name;
-    accessible-checkable: true;
-    accessible-checked: root.on;
-    accessible-action-default => { root.toggled(!root.on); }
-    Knob { on: root.on; pressed: touch.pressed; }
-    touch := TouchArea { mouse-cursor: pointer; clicked => { root.toggled(!root.on); } }
-    focus := FocusScope {
-        focus-on-click: false;
-        key-pressed(e) => {
-            if (e.text == " " || e.text == Key.Return) { root.toggled(!root.on); return accept; }
-            return reject;
-        }
-    }
-}
-
-component SwitchRow inherits Rectangle {
-    in property <string> name;
-    in property <string> explanation;
-    in-out property <bool> on;
-    callback toggled(bool);
-
-    function flip() {
-        root.on = !root.on;
-        root.toggled(root.on);
-    }
-
-    height: texts.preferred-height + 24px;
-    border-radius: 8px;
-    border-width: 2px;
-    border-color: focus.has-focus && focus.by-keyboard ? Theme.accent : transparent;
-    background: touch.has-hover ? Theme.disc : transparent;
-    accessible-role: switch;
-    accessible-label: root.name;
-    accessible-description: root.explanation;
-    accessible-checkable: true;
-    accessible-checked: root.on;
-    accessible-action-default => { root.flip(); }
-
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.flip(); }
-    }
-    focus := FocusScope {
-        property <bool> by-keyboard: true;
-        focus-on-click: false;
-        key-pressed(e) => {
-            if (e.text == " " || e.text == Key.Return) { root.flip(); return accept; }
-            return reject;
-        }
-    }
-    texts := VerticalLayout {
-        x: 12px;
-        y: 12px;
-        width: root.width - 100px;
-        height: self.preferred-height;
-        spacing: 2px;
-        Text { text: root.name; color: Theme.text; font-size: 14px; font-weight: 600; }
-        Text { text: root.explanation; color: Theme.text-quiet; font-size: 12px; wrap: word-wrap; }
-    }
-    Knob {
-        x: root.width - self.width - 12px;
-        on: root.on;
-        pressed: touch.pressed;
-    }
-}
-
-export component PlainButton inherits Rectangle {
-    in property <string> text;
-    in property <bool> enabled: true;
-    in property <bool> is-main;             // what most people want here
-    callback clicked();
-    width: label.preferred-width + 26px;
-    height: 36px;
-    border-radius: 18px;
-    border-width: 2px;
-    border-color: !focus.has-focus ? transparent : root.is-main ? Theme.text : Theme.accent;
-    background: root.is-main ? (touch.has-hover ? Theme.live-hover : Theme.live) : touch.has-hover ? Theme.disc-hover : Theme.disc;
-    opacity: !root.enabled ? 0.45 : touch.pressed ? 0.7 : 1;
-    accessible-role: button;
-    accessible-label: root.text;
-    accessible-enabled: root.enabled;
-    accessible-action-default => { if (root.enabled) { root.clicked(); } }
-    label := Text { text: root.text; color: root.is-main ? Theme.on-live : Theme.accent; font-size: 13px; font-weight: 600; }
-    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
-    focus := FocusScope {
-        enabled: root.enabled;
-        focus-on-click: false;
-        key-pressed(e) => {
-            if (e.text == " " || e.text == Key.Return) { root.clicked(); return accept; }
-            return reject;
-        }
-    }
+component Section inherits Text {
+    color: Theme.text-quiet;
+    font-size: 12px;
+    font-weight: 600;
 }
 
 export component SettingsWindow inherits Window {
@@ -147,98 +30,147 @@ export component SettingsWindow inherits Window {
     callback quit-clicked();
     callback closed();
 
+    in-out property <bool> showing-people;  // in place of the settings
+    property <string> forgetting;           // asks about this one
+    property <bool> forgetting-all;
+    property <string> count: root.people.length == 1 ? "1 person" : root.people.length + " people";
+
+    changed people => {
+        root.forgetting = "";
+        root.forgetting-all = false;
+        if (root.people.length == 0) { root.showing-people = false; }
+    }
+
     title: "Say It Down settings";
     icon: @image-url("icon-256.png");
-    background: Theme.surface;
+    background: Theme.page;
     default-font-size: 14px;
-    width: 460px;
+    width: 480px;
     height: content.preferred-height;
+    forward-focus: keys;
+    // What had the focus may be gone
+    changed showing-people => { root.forgetting = ""; keys.focus(); }
+    changed forgetting => { keys.focus(); }
+    changed forgetting-all => { keys.focus(); }
 
     keys := FocusScope {
-        key-pressed(e) => {
-            if (e.text == Key.Escape) { root.closed(); return accept; }
+        capture-key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                if (root.forgetting-all) { root.forgetting-all = false; } else if (root.forgetting != "") { root.forgetting = ""; } else if (root.showing-people) { root.showing-people = false; } else { root.closed(); }
+                return accept;
+            }
             return reject;
         }
         content := VerticalLayout {
-            padding: 12px;
-            padding-bottom: 20px;
+            visible: !root.showing-people;
+            padding: 16px;
+            spacing: 6px;
             height: self.preferred-height;
-            SwitchRow {
-                name: "Push to talk";
-                explanation: self.on ? "Records while you hold " + root.shortcut + ", or the left mouse button on the round button."
-                    : "Off: press " + root.shortcut + " or click the round button to start, and again to stop.";
-                on <=> root.push-to-talk;
-                toggled(on) => { root.push-to-talk-changed(on); }
-            }
-            Rectangle { height: 9px; Rectangle { x: 12px; width: parent.width - 24px; height: 1px; background: Theme.edge; } }
-            SwitchRow {
-                name: "Start with " + root.system;
-                explanation: "Opens Say It Down when you sign in.";
-                on <=> root.start-at-login;
-                toggled(on) => { root.start-at-login-changed(on); }
-            }
-            if root.can-update: SwitchRow {
-                name: "Keep Say It Down up to date";
-                explanation: !self.on ? "Off: looks for new versions only when you choose “Check for updates”."
-                    : root.updates-silently ? "Installs new versions from GitHub by itself. They are used from the next start."
-                    : "Looks for new versions on GitHub once a day, and asks before it installs one.";
-                on <=> root.keep-updated;
-                toggled(on) => { root.keep-updated-changed(on); }
-            }
-            if root.has-meetings: VerticalLayout {
-                Rectangle { height: 9px; Rectangle { x: 12px; width: parent.width - 24px; height: 1px; background: Theme.edge; } }
-                HorizontalLayout {
-                    padding: 12px;
-                    spacing: 16px;
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        spacing: 2px;
-                        Text { text: "Write meetings"; color: Theme.text; font-size: 14px; font-weight: 600; }
-                        Text {
-                            text: "Writes who says what into a text file, in Documents › Say It Down. The sound is not kept. Tell the others first, and use headphones.";
-                            color: Theme.text-quiet;
-                            font-size: 12px;
-                            wrap: word-wrap;
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        PlainButton { text: "Meetings"; clicked => { root.meetings-clicked(); } }
-                    }
-                }
+
+            Section { text: "Dictation"; }
+            Card {
                 SwitchRow {
-                    name: "Remember voices";
-                    explanation: self.on ? "Recognises people that you named in an earlier meeting. Their voices are kept as numbers, only on this computer. Turning it off deletes them all."
-                        : "Off: people are numbered anew in each meeting, and nothing about their voices is kept.";
-                    on <=> root.remember-voices;
-                    toggled(on) => { root.remember-voices-changed(on); }
+                    name: "Push to talk";
+                    explanation: self.on ? "Records while you hold " + root.shortcut + " or the round button."
+                        : "Off: " + root.shortcut + " or a click on the round button starts, and the next one stops.";
+                    on <=> root.push-to-talk;
+                    toggled(on) => { root.push-to-talk-changed(on); }
                 }
-                if root.remember-voices && root.people.length > 0: ScrollView {
-                    height: min(4, root.people.length) * 40px;
-                    VerticalLayout {
-                        alignment: start;
-                        for person in root.people: HorizontalLayout {
-                            height: 40px;
-                            padding-left: 12px;
-                            padding-right: 16px;
-                            spacing: 12px;
-                            Text { horizontal-stretch: 1; text: person; color: Theme.text; font-size: 13px; vertical-alignment: center; overflow: elide; }
-                            VerticalLayout {
-                                alignment: center;
-                                PlainButton { text: "Forget"; clicked => { root.forget-clicked(person); } }
+            }
+
+            if root.has-meetings: VerticalLayout {
+                padding-top: 10px;
+                spacing: 6px;
+                Section { text: "Meetings"; }
+                Card {
+                    ButtonRow {
+                        name: "Meetings and recordings";
+                        explanation: "Writes who says what into a text file.";
+                        ActionButton { text: "Open"; clicked => { root.meetings-clicked(); } }
+                    }
+                    if !root.forgetting-all: SwitchRow {
+                        name: "Remember voices";
+                        explanation: self.on ? "Recognises people that you named before. Their voices are kept as numbers, only on this computer."
+                            : "Off: people are numbered anew in each meeting, and nothing about their voices is kept.";
+                        asks-first: root.people.length > 0;
+                        on <=> root.remember-voices;
+                        toggled(on) => { root.remember-voices-changed(on); }
+                        asked => { root.forgetting-all = true; }
+                    }
+                    if root.forgetting-all: ButtonRow {
+                        name: "Turn it off?";
+                        explanation: "This deletes the voices of " + root.count + ".";
+                        // "Keep" is where the switch was: a double click must not delete
+                        ActionButton {
+                            text: "Delete";
+                            kind: Kind.danger;
+                            clicked => {
+                                root.forgetting-all = false;
+                                root.remember-voices = false;
+                                root.remember-voices-changed(false);
                             }
                         }
+                        ActionButton { text: "Keep them"; clicked => { root.forgetting-all = false; } }
+                    }
+                    if root.remember-voices && root.people.length > 0 && !root.forgetting-all: ButtonRow {
+                        name: "It knows " + root.count;
+                        ActionButton { text: "Show"; clicked => { root.showing-people = true; } }
                     }
                 }
             }
-            Rectangle { height: 17px; Rectangle { x: 12px; y: 4px; width: parent.width - 24px; height: 1px; background: Theme.edge; } }
+
+            VerticalLayout {
+                padding-top: 10px;
+                spacing: 6px;
+                Section { text: "App"; }
+                Card {
+                    SwitchRow {
+                        name: "Start with " + root.system;
+                        explanation: "Opens Say It Down when you sign in.";
+                        on <=> root.start-at-login;
+                        toggled(on) => { root.start-at-login-changed(on); }
+                    }
+                    if root.can-update: SwitchRow {
+                        name: "Keep Say It Down up to date";
+                        explanation: !self.on ? "Off: looks for new versions only when you choose “Check for updates”."
+                            : root.updates-silently ? "Installs new versions from GitHub by itself. They are used from the next start."
+                            : "Looks for new versions on GitHub once a day, and asks before it installs one.";
+                        on <=> root.keep-updated;
+                        toggled(on) => { root.keep-updated-changed(on); }
+                    }
+                    ButtonRow {
+                        name: "Version " + root.version;
+                        ActionButton { text: "Check for updates"; clicked => { root.update-clicked(); } }
+                        ActionButton { text: "Quit"; kind: Kind.quiet; clicked => { root.quit-clicked(); } }
+                    }
+                }
+            }
+        }
+
+        if root.showing-people: VerticalLayout {
+            width: root.width;
+            height: root.height;
+            padding: 16px;
+            spacing: 12px;
             HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                spacing: 8px;
-                PlainButton { text: "Check for updates"; clicked => { root.update-clicked(); } }
-                PlainButton { text: "Quit Say It Down"; clicked => { root.quit-clicked(); } }
-                Text { horizontal-stretch: 1; text: root.version; color: Theme.text-quiet; font-size: 12px; horizontal-alignment: right; vertical-alignment: center; }
+                alignment: start;
+                ActionButton { text: "Settings"; icon: Icons.back; clicked => { root.showing-people = false; } }
+            }
+            Heading { text: "People it knows"; }
+            Note { text: "You named them in a meeting, and the next ones recognise their voices. Forgetting someone changes no text."; }
+            Card {
+                vertical-stretch: 1;
+                ScrollView {
+                    VerticalLayout {
+                        alignment: start;
+                        for person in root.people: ButtonRow {
+                            name: root.forgetting == person ? "Forget " + person + "?" : person;
+                            if root.forgetting == person: ActionButton { text: "Forget"; kind: Kind.danger; clicked => { root.forget-clicked(person); } }
+                            if root.forgetting == person: ActionButton { text: "Keep"; clicked => { root.forgetting = ""; } }
+                            if root.forgetting != person: ActionButton { text: "Forget"; clicked => { root.forgetting = person; } }
+                        }
+                    }
+                }
             }
         }
     }

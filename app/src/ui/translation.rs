@@ -1,6 +1,6 @@
 //! Shows the translation next to the text of a meeting, and sets up the service for it.
 
-use super::meetings::{LIST, SECOND, WIDE, begins_alike, resize};
+use super::meetings::{SECOND, WIDE, begins_alike, resize};
 use super::*;
 use crate::transcripts::{has_draft, put_translations};
 use crate::translate::{COMING, Key, Problem, Translations, Translator};
@@ -114,13 +114,6 @@ impl App {
         });
         forward!(window, on_translation_in_export_changed, |app, on| app.change_settings(|s| s.translation_in_export = on));
         forward!(window, on_set_up_clicked, |app| app.set_up_service());
-        forward!(window, on_setup_closed, |app| {
-            app.with_meetings(|window| {
-                if !window.get_has_text() {
-                    resize(window, |_| LIST);
-                }
-            });
-        });
         forward!(window, on_try_service_clicked, |app| app.try_service());
         forward!(window, on_remove_key_clicked, |app| {
             if let Err(e) = app.translation.key.save("") {
@@ -150,7 +143,8 @@ impl App {
         self.change_settings(|s| s.translate = on);
         self.with_meetings(|window| {
             window.set_translating(on);
-            if window.get_has_text() || window.get_setting_up() {
+            self.meetings.widened.set(on && window.get_has_text());
+            if window.get_has_text() {
                 // It may have got less than that, on a small screen
                 resize(window, move |now| if on { now + SECOND } else { (now - SECOND).max(now.min(WIDE)) });
             }
@@ -347,12 +341,7 @@ impl App {
             window.set_has_key(!service.key.is_empty());
             window.set_setup_worked(false);
             window.set_setup_message("".into());
-            let has_room = window.get_has_text() || window.get_setting_up();
             window.set_setting_up(true);
-            if !has_room {
-                let width = if window.get_translating() { WIDE + SECOND } else { WIDE };
-                resize(window, move |now| now.max(width));
-            }
         });
     }
 
