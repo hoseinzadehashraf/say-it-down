@@ -83,7 +83,7 @@ fn main() {
             "Ja. Ich teile meinen Bildschirm, damit ihr alle das Budget seht.",
         ),
         said("10:02:27", "", "Here it is.", "Hier ist es."),
-        TextRow { hearing: true, ..row("10:02:31", "Me", "Thank you. The first thing is") },
+        TextRow { hearing: true, ..said("10:02:31", "Me", "Thank you. The first thing is", "Danke. Das Erste ist") },
     ];
     meeting.set_rows(ModelRc::new(VecModel::from_iter(rows)));
     (meeting.set_name("Budget".into()), meeting.set_new_name("Budget".into()));

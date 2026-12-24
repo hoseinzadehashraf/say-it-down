@@ -102,7 +102,7 @@ you have changed it meanwhile.
 ### Translating a meeting
 
 Switch on **Translate into** and choose a language, before or during the meeting. The window grows, and each sentence gets
-its translation next to it as soon as it is finished. Both sides are one list, so they always scroll together, and go along
+its translation next to it, already while it is being said. Both sides are one list, so they always scroll together, and go along
 with the newest words like the text itself.
 
 This is the one thing that Say It Down does not do on your computer. It uses a service that you choose, and the first time
@@ -111,13 +111,20 @@ it asks for:
 - **Address**: `https://api.openai.com/v1`, or that of any other service that works like OpenAI's "chat completions". It can
   also be a program on your own computer, such as Ollama (`http://localhost:11434/v1`): then nothing leaves it.
 - **API key**: from your account at the service. A program on your own computer often needs none.
-- **Model**: its name, as the service writes it. Small and fast ones keep up best.
+- **Model**: its name, as the service writes it. Small and fast ones keep up best. Say It Down asks it to answer without
+  thinking first, or with as little as it can.
 
 **Try and save** translates one sentence to see whether it works. **Set up** changes all this later.
 
-- **What is sent**: the words of each finished sentence, with a few sentences before it so that the service understands
+- The translation appears word by word while the service writes it, if the service can do that. "…" at the end means that
+  more is coming.
+- **Also unfinished sentences** is ticked at first: a sentence is translated about every 2 seconds while it is being said, in
+  grey, and once more when it is finished. The text can change until then. Untick it to send only finished sentences: that
+  takes a few times fewer requests.
+- **What is sent**: the words of each sentence, with a few sentences before it so that the service understands
   them. The sound, the names and the times are not sent. See what the service does with your text, and tell the others.
-- **It may cost money**: the service counts what you send, on your account. Nothing is sent twice.
+- **It may cost money**: the service counts what you send, on your account. A finished sentence is not
+  sent twice, but unfinished ones are sent again as they grow.
 - **Earlier meetings** are not sent by themselves. Open one and choose **Translate … lines** if you want that.
 - If the service can't be reached or refuses, the window says why. The lines wait, and it tries again by itself.
 - **Put the translation into**: choose for **the text file** and **the Markdown** whether they have the translation too. In
@@ -291,7 +298,8 @@ keyboard language ──↗      ↕                              ↑
   held. On Windows and X11 it presses the real keys of your keyboard's layout where it can. Line breaks and tabs are typed
   as spaces, so that it never presses Enter for you.
 - A **meeting** has two recognitions side by side, one for the microphone and one for what the speakers play. It puts
-  their sentences in order of time, and leaves out words that the microphone heard from the speakers.
+  their sentences in order of time, and leaves out words that the microphone heard from the speakers. If the computer is
+  too slow for both, it shows new words less often until it has caught up.
 - To tell **who speaks**, the sound of each phrase is turned into a voice print: 256 numbers that are alike for the same
   person. Phrases with prints that are alike get the same speaker.
 - A new **speech model** replaces the old one only after its checksum matches and it could be loaded.
@@ -324,7 +332,7 @@ cargo test -p say-it-down
 | `app/src/typist.rs`, `settings.rs` | Typing in order, and what is remembered between runs |
 | `app/ui/` | The interface, in [Slint](https://slint.dev) |
 | `app/tests/` | Tests with real key events, for X11 and Mac |
-| `engine/tinyasr/` | A copy of tinyasr. Its commit is in `COMMIT`. |
+| `engine/tinyasr/` | A copy of tinyasr. Its commit is in `COMMIT`; what was changed since is marked with "Say It Down". |
 | `vendor/softbuffer/` | softbuffer 0.4.8 with one line changed, for see-through windows on a Mac |
 | `packaging/` | The Mac app, and the Linux menu entry |
 

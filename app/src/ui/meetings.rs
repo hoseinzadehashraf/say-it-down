@@ -38,21 +38,39 @@ pub(super) struct Live {
 }
 
 impl Live {
-    fn add(&mut self, line: &Line) {
+    /// Returns the translation that it had while it was being said, or an empty text.
+    fn add(&mut self, line: &Line) -> slint::SharedString {
         let row = row(line, &mut self.last);
-        self.rows.insert(self.rows.row_count() - self.hearing, row);
+        let first = self.rows.row_count() - self.hearing;
+        let early = self.rows.iter().skip(first).find(|old| begins_alike(&old.text, &row.text)).map(|old| old.translation);
+        self.rows.insert(first, row);
+        early.unwrap_or_default()
     }
 
     fn hear(&mut self, lines: &[Line]) {
         let last = &mut self.last.clone();
-        let new: Vec<TextRow> = lines.iter().map(|line| TextRow { hearing: true, ..row(line, last) }).collect();
         let first = self.rows.row_count() - self.hearing;
+        let old: Vec<TextRow> = self.rows.iter().skip(first).collect();
+        // The translation stays until there is one of the longer text
+        let early = |i: usize, new: &TextRow| {
+            let same = old.iter().find(|old| begins_alike(&old.text, &new.text)).or(old.get(i).filter(|old| old.time == new.time));
+            same.map(|old| old.translation.clone()).unwrap_or_default()
+        };
+        let new = lines.iter().map(|line| TextRow { hearing: true, ..row(line, last) }).enumerate();
+        let new: Vec<TextRow> = new.map(|(i, row)| TextRow { translation: early(i, &row), ..row }).collect();
         for (i, row) in new.iter().enumerate() {
             if i < self.hearing { self.rows.set_row_data(first + i, row.clone()) } else { self.rows.push(row.clone()) }
         }
         (new.len()..self.hearing).for_each(|_| drop(self.rows.remove(first + new.len())));
         self.hearing = new.len();
     }
+}
+
+/// Whether both are the same sentence at different times, by the first two words. Later ones may have been corrected.
+pub(super) fn begins_alike(a: &str, b: &str) -> bool {
+    let plain = |word: &str| word.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let mut words = a.split_whitespace().zip(b.split_whitespace()).take(2).peekable();
+    words.peek().is_some() && words.all(|(a, b)| plain(a) == plain(b))
 }
 
 /// `last`: who said the line before. Who goes on is not named again.
@@ -292,11 +310,17 @@ impl App {
                 self.choose_meeting(path.clone());
             }
             (Progress::Wrote(line), Some(live)) => {
-                live.add(line);
+                let (early, rows) = (live.add(line), live.rows.clone());
                 drop(borrowed);
                 self.translate_new_lines();
+                self.keep_early(&rows, &line.text, &early);
             }
-            (Progress::Hearing(lines), Some(live)) => live.hear(lines),
+            (Progress::Hearing(lines), Some(live)) => {
+                live.hear(lines);
+                let rows = live.rows.clone();
+                drop(borrowed);
+                self.translate_open_lines(&rows, lines);
+            }
             (Progress::Renamed(Ok(path)), Some(live)) => {
                 let from = std::mem::replace(&mut live.path, path.clone());
                 self.meeting_has_name(&from, path);
@@ -304,6 +328,7 @@ impl App {
             (Progress::Renamed(Err(problem)), _) => self.with_meetings(|w| w.set_message(problem.as_str().into())),
             (Progress::Ended(end), Some(_)) => {
                 let Live { path, takes_out, .. } = borrowed.take().unwrap();
+                self.translation.translator.hear("", vec![], vec![]);
                 drop(borrowed);
                 if takes_out {
                     self.take_out_of_text(&path);
@@ -479,6 +504,20 @@ mod tests {
         live.add(&line("Speaker 1", "Yes."));
         assert_eq!(seen(&live), ["Me:Shall we start?", "Speaker 1:Yes."]);
         assert!(live.rows.row_data(0).unwrap().heading);
+    }
+
+    #[test]
+    fn an_early_translation_stays_with_its_sentence() {
+        let mut live = Live { path: PathBuf::new(), rows: Rc::default(), takes_out: false, last: String::new(), hearing: 0 };
+        let shown = |live: &Live| live.rows.iter().map(|r| r.translation.to_string()).collect::<Vec<_>>();
+        live.hear(&[line("Me", "Shall we")]);
+        live.rows.set_row_data(0, TextRow { translation: "Sollen wir".into(), ..live.rows.row_data(0).unwrap() });
+        live.hear(&[line("Me", "Shall we start? Good")]);
+        assert_eq!(shown(&live), ["Sollen wir"]);
+        assert_eq!(live.add(&line("Me", "Shall we start?")), "Sollen wir");
+        live.hear(&[Line { time: "11:11:11".into(), ..line("Me", "Good, then") }]);
+        assert_eq!(shown(&live), ["", ""], "another sentence");
+        assert!(begins_alike("Good", "good, then") && !begins_alike("Good then", "Good. Now") && !begins_alike("", "Good"));
     }
 
     #[test]

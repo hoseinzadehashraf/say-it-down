@@ -23,6 +23,8 @@ pub struct Settings {
     pub translate: bool,
     /// Into this language, such as "fa"; None for that of the keyboard.
     pub translate_to: Option<String>,
+    /// Whether sentences are translated already while they are said, which takes more requests.
+    pub translate_early: bool,
     /// The service for it. Its key is in a file of its own.
     pub translate_address: String,
     pub translate_model: String,
@@ -42,6 +44,7 @@ impl Default for Settings {
             remember_voices: true,
             translate: false,
             translate_to: None,
+            translate_early: true,
             translate_address: String::new(),
             translate_model: String::new(),
             translation_in_text: false,

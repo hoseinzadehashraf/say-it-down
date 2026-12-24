@@ -4,10 +4,10 @@
 use crate::models::{save, session};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::io::{ErrorKind, Read};
+use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// Used if the user gives none.
@@ -59,9 +59,24 @@ impl Service {
     }
 
     /// One answer for each line, or None if the service left it out. `before`: what was said just before them.
-    pub fn translate(&self, language: &str, before: &[String], lines: &[String]) -> Result<Vec<Option<String>>, Problem> {
-        /// More than any answer to one request.
-        const MOST: u64 = 4_000_000;
+    /// `coming` gets the lines as far as they are there, if the service sends its answer in pieces.
+    pub fn translate(&self, language: &str, before: &[String], lines: &[String], coming: &dyn Fn(Vec<Option<String>>)) -> Result<Vec<Option<String>>, Problem> {
+        self.request(instructions(language), before, lines, coming)
+    }
+
+    /// The same for what is still being said.
+    pub fn translate_open(&self, language: &str, before: &[String], lines: &[String]) -> Result<Vec<Option<String>>, Problem> {
+        let open = " These lines are still being said, so they may stop in the middle: translate what is there, and add nothing.";
+        self.request(instructions(language) + open, before, lines, &|_| {})
+    }
+
+    fn request(
+        &self,
+        instructions: String,
+        before: &[String],
+        lines: &[String],
+        coming: &dyn Fn(Vec<Option<String>>),
+    ) -> Result<Vec<Option<String>>, Problem> {
         let endpoint = self.endpoint().map_err(Problem::Stop)?;
         let mut text = String::new();
         if !before.is_empty() {
@@ -69,9 +84,40 @@ impl Service {
         }
         text += "Translate:\n";
         lines.iter().enumerate().for_each(|(i, line)| text += &format!("{}: {line}\n", i + 1));
-        let messages = [Message { role: "system".into(), content: instructions(language) }, Message { role: "user".into(), content: text }];
-        let body = serde_json::to_vec(&Request { model: self.model.trim(), messages: &messages }).map_err(|e| Problem::Stop(e.to_string()))?;
+        let messages = [Message { role: "system".into(), content: instructions }, Message { role: "user".into(), content: text }];
+        let model = (endpoint, self.model.trim().to_string());
+        let mut way = ways().get(&model).copied().unwrap_or(Way { effort: 0, streams: true });
+        let content = loop {
+            match self.ask(&model.0, &messages, way, &|content| coming(begun(content, lines.len()))) {
+                // Perhaps because of what not all services and models know
+                Err((400 | 422, problem)) => {
+                    let (Problem::Wait(why, _) | Problem::Stop(why)) = &problem;
+                    if way.streams && (why.to_lowercase().contains("stream") || way.effort + 1 == EFFORTS.len()) {
+                        way.streams = false;
+                    } else if way.effort + 1 < EFFORTS.len() {
+                        way.effort += 1;
+                    } else {
+                        return Err(problem);
+                    }
+                }
+                // The pieces had no end
+                Err((200, _)) if way.streams => way.streams = false,
+                Err((_, problem)) => return Err(problem),
+                Ok(content) => break content,
+            }
+        };
+        ways().insert(model, way);
+        Ok(split(&content, lines.len()))
+    }
 
+    /// What the model says, or the status, 0 if that is not what is wrong, and the problem. `coming` gets what it has said so far.
+    fn ask(&self, endpoint: &str, messages: &[Message], way: Way, coming: &dyn Fn(&str)) -> Result<String, (u16, Problem)> {
+        /// More than any answer to one request.
+        const MOST: u64 = 4_000_000;
+        /// How often to tell what is coming.
+        const OFTEN: Duration = Duration::from_millis(100);
+        let request = Request { model: self.model.trim(), messages, reasoning_effort: EFFORTS[way.effort], stream: way.streams };
+        let body = serde_json::to_vec(&request).map_err(|e| (0, Problem::Stop(e.to_string())))?;
         let mut request = session()
             .post(endpoint)
             // The key must not go anywhere else
@@ -81,25 +127,60 @@ impl Service {
             .timeout(Duration::from_secs(120))
             .header("Content-Type", "application/json");
         if !self.key.trim().is_empty() {
-            let bad = |_| Problem::Stop("The key has characters that no key has. Copy it again.".into());
+            let bad = |_| (0, Problem::Stop("The key has characters that no key has. Copy it again.".into()));
             request = request.try_header("Authorization", format!("Bearer {}", self.key.trim())).map_err(bad)?;
         }
         let response = request.bytes(body).send().map_err(|e| {
             eprintln!("translation: {e}");
-            Problem::Wait(format!("Can't reach {}", self.host()), None)
+            (0, Problem::Wait(format!("Can't reach {}", self.host()), None))
         })?;
         let status = response.status().as_u16();
         let later = response.headers().get("retry-after").and_then(|v| v.to_str().ok()?.trim().parse().ok()).map(Duration::from_secs);
-        let mut answer = vec![];
-        let read = response.split().2.take(MOST).read_to_end(&mut answer);
+        let mut answer = BufReader::new(response.split().2.take(MOST));
         if status != 200 {
-            return Err(self.refusal(status, later, &answer));
+            let mut why = vec![];
+            let _ = answer.read_to_end(&mut why);
+            return Err((status, self.refusal(status, later, &why)));
         }
-        read.map_err(|e| Problem::Wait(format!("{} stopped in the middle: {e}", self.host()), None))?;
-        let strange = || Problem::Stop(format!("{} doesn't answer like a translation service. Check the address: many end in /v1.", self.host()));
-        let answer: Answer = serde_json::from_slice(&answer).map_err(|_| strange())?;
-        let content = answer.choices.into_iter().next().ok_or_else(strange)?.message.content.unwrap_or_default();
-        Ok(split(&content, lines.len()))
+
+        // Either pieces, each in a line that begins with "data:", or all at once, also if pieces were wanted
+        let (mut content, mut whole, mut is_in_pieces) = (String::new(), vec![], false);
+        let mut told = Instant::now() - OFTEN;
+        loop {
+            let mut line = vec![];
+            let broke = |e| (0, Problem::Wait(format!("{} stopped in the middle: {e}", self.host()), None));
+            if answer.read_until(b'\n', &mut line).map_err(broke)? == 0 {
+                break;
+            }
+            let Some(piece) = line.strip_prefix(b"data:").map(<[u8]>::trim_ascii) else {
+                whole.append(&mut line);
+                continue;
+            };
+            is_in_pieces = true;
+            if piece == b"[DONE]" {
+                return Ok(content);
+            }
+            let Ok(piece) = serde_json::from_slice::<Piece>(piece) else { continue };
+            if piece.error.is_some() {
+                return Err((0, self.refusal(500, None, &[])));
+            }
+            let Some(choice) = piece.choices.into_iter().next() else { continue };
+            content += &choice.delta.and_then(|d| d.content).unwrap_or_default();
+            if choice.finish_reason.is_some() {
+                return Ok(content);
+            }
+            if told.elapsed() >= OFTEN {
+                told = Instant::now();
+                coming(&content);
+            }
+        }
+        if is_in_pieces {
+            // Half a translation must not be taken for all of it
+            return Err((200, Problem::Wait(format!("{} stopped in the middle", self.host()), None)));
+        }
+        let strange = || (0, Problem::Stop(format!("{} doesn't answer like a translation service. Check the address: many end in /v1.", self.host())));
+        let answer: Answer = serde_json::from_slice(&whole).map_err(|_| strange())?;
+        Ok(answer.choices.into_iter().next().ok_or_else(strange)?.message.content.unwrap_or_default())
     }
 
     fn refusal(&self, status: u16, later: Option<Duration>, answer: &[u8]) -> Problem {
@@ -157,6 +238,29 @@ fn instructions(language: &str) -> String {
 struct Request<'a> {
     model: &'a str,
     messages: &'a [Message],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    stream: bool,
+}
+
+/// How to ask a service.
+#[derive(Clone, Copy)]
+struct Way {
+    /// Of `EFFORTS`.
+    effort: usize,
+    /// Whether the answer comes in pieces, while the model still writes.
+    streams: bool,
+}
+
+/// How much a model may think before it answers. Many think for long if nobody says so, which a meeting can't wait for.
+/// Each knows only some of these, and some services none, so they are tried in this order.
+const EFFORTS: [Option<&str>; 4] = [Some("none"), Some("minimal"), Some("low"), None];
+
+/// What worked, by address and model.
+fn ways() -> MutexGuard<'static, HashMap<(String, String), Way>> {
+    static WORKED: LazyLock<Mutex<HashMap<(String, String), Way>>> = LazyLock::new(Default::default);
+    WORKED.lock().unwrap_or_else(|broken| broken.into_inner())
 }
 
 #[derive(Serialize)]
@@ -178,6 +282,36 @@ struct Choice {
 #[derive(Deserialize)]
 struct Said {
     content: Option<String>,
+}
+
+/// Of an answer in pieces.
+#[derive(Deserialize)]
+struct Piece {
+    #[serde(default)]
+    choices: Vec<Part>,
+    error: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct Part {
+    delta: Option<Said>,
+    finish_reason: Option<String>,
+}
+
+/// The lines of an answer that is not complete, the last of them with a mark that more is coming.
+fn begun(answer: &str, count: usize) -> Vec<Option<String>> {
+    let is_thinking = answer.trim_start().starts_with("<think") && !answer.contains("</think>");
+    // Without a number yet, it may be anything
+    let text = answer.rsplit_once("</think>").map_or(answer, |a| a.1);
+    if is_thinking || !text.lines().any(|line| numbered(line.trim()).is_some_and(|(_, text)| !text.is_empty())) {
+        return vec![None; count];
+    }
+    let mut lines = split(answer, count);
+    if let Some(last) = lines.iter_mut().rev().flatten().next() {
+        *last += " ";
+        *last += COMING;
+    }
+    lines
 }
 
 /// The lines of an answer by their numbers.
@@ -335,11 +469,18 @@ impl Translations {
     }
 }
 
+/// At the end of a translation that is on its way, or alone if nothing is there yet.
+pub const COMING: &str = "…";
+
 /// What the translator reports, from its own thread.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
     /// Lines of a meeting in a language, with their translations.
     Translated(PathBuf, String, Vec<(String, String)>),
+    /// Lines and their translations into a language, as far as they are there.
+    Coming(String, Vec<(String, String)>),
+    /// What is still being said, and its translation into a language.
+    Early(String, Vec<(String, String)>),
     /// What to tell the user. The lines are kept.
     Trouble(String),
 }
@@ -355,6 +496,46 @@ enum Order {
 /// Translates one after the other, and as many at once as are waiting.
 pub struct Translator {
     orders: Sender<Order>,
+    /// On a thread of its own, so that a finished sentence never waits for one that is not.
+    early: Sender<Early>,
+    drafts: Drafts,
+}
+
+enum Early {
+    Use(Option<Service>),
+    /// Replaces what was to be translated before.
+    Hear(Open),
+}
+
+/// What is being said.
+#[derive(Clone, PartialEq)]
+struct Open {
+    language: String,
+    before: Vec<String>,
+    lines: Vec<String>,
+}
+
+/// The last early translations: the language, the text and its translation. Often nothing is added to a sentence before it
+/// is final, and then it needs no other request. They are only in memory.
+#[derive(Clone, Default)]
+struct Drafts(Arc<Mutex<VecDeque<(String, String, String)>>>);
+
+impl Drafts {
+    fn lock(&self) -> MutexGuard<'_, VecDeque<(String, String, String)>> {
+        self.0.lock().unwrap_or_else(|broken| broken.into_inner())
+    }
+
+    fn add(&self, language: &str, pairs: &[(String, String)]) {
+        const KEPT: usize = 8;
+        let mut all = self.lock();
+        all.extend(pairs.iter().map(|(text, translation)| (language.into(), text.clone(), translation.clone())));
+        let old = all.len().saturating_sub(KEPT);
+        all.drain(..old);
+    }
+
+    fn get(&self, language: &str, text: &str) -> Option<String> {
+        self.lock().iter().rev().find(|draft| draft.0 == language && draft.1 == text).map(|draft| draft.2.clone())
+    }
 }
 
 struct Waiting {
@@ -366,14 +547,23 @@ struct Waiting {
 }
 
 impl Translator {
-    pub fn new(translations: Translations, report: impl Fn(Outcome) + Send + 'static) -> Translator {
+    pub fn new(translations: Translations, report: impl Fn(Outcome) + Send + Sync + 'static) -> Translator {
         let (orders, queue) = channel();
-        std::thread::Builder::new().name("translation".into()).spawn(move || work(&queue, &translations, &report)).expect("a thread to translate");
-        Translator { orders }
+        let (early, early_queue) = channel();
+        let drafts = Drafts::default();
+        let report = Arc::new(report);
+        let (for_early, known) = (report.clone(), drafts.clone());
+        let translate_early = move || work_early(&early_queue, &known, &*for_early);
+        std::thread::Builder::new().name("early translation".into()).spawn(translate_early).expect("a thread to translate");
+        let known = drafts.clone();
+        std::thread::Builder::new().name("translation".into()).spawn(move || work(&queue, &translations, &known, &*report)).expect("a thread to translate");
+        Translator { orders, early, drafts }
     }
 
     /// None stops it. Another service also tries again what is waiting.
     pub fn set_service(&self, service: Option<Service>) {
+        self.drafts.lock().clear();
+        let _ = self.early.send(Early::Use(service.clone()));
         let _ = self.orders.send(Order::Use(service));
     }
 
@@ -382,13 +572,67 @@ impl Translator {
         let _ = self.orders.send(Order::Translate(meeting.into(), language.into(), lines));
     }
 
+    /// What is being said now, all of it, or nothing. `before`: what was said just before.
+    pub fn hear(&self, language: &str, before: Vec<String>, lines: Vec<String>) {
+        let _ = self.early.send(Early::Hear(Open { language: language.into(), before, lines }));
+    }
+
     /// Nothing more of this meeting is sent, and its translations are deleted, also what is on its way.
     pub fn forget(&self, meeting: &Path) {
+        self.drafts.lock().clear();
         let _ = self.orders.send(Order::Forget(meeting.into()));
     }
 }
 
-fn work(orders: &Receiver<Order>, translations: &Translations, report: &dyn Fn(Outcome)) {
+/// Translates what is being said, again and again as it grows. Problems are not told: the finished lines have the same.
+fn work_early(orders: &Receiver<Early>, drafts: &Drafts, report: &dyn Fn(Outcome)) {
+    /// From one request to the next. A slow service gets as long a rest as it took.
+    const OFTEN: Duration = Duration::from_secs(2);
+    /// Less than this says nothing yet.
+    const LETTERS: usize = 8;
+    const REFUSED: Duration = Duration::from_secs(60);
+    let mut service: Option<Service> = None;
+    let (mut wanted, mut asked): (Option<Open>, Option<Open>) = (None, None);
+    let mut next = Instant::now();
+    loop {
+        let order = match (&service, &wanted) {
+            (Some(_), Some(_)) => orders.recv_timeout(next.saturating_duration_since(Instant::now())),
+            _ => orders.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match order {
+            Ok(Early::Use(new)) => {
+                (service, wanted, asked, next) = (new, None, None, Instant::now());
+                continue;
+            }
+            Ok(Early::Hear(mut open)) => {
+                open.lines.retain(|line| line.chars().filter(|c| c.is_alphanumeric()).count() >= LETTERS);
+                let is_new = !open.lines.is_empty() && asked.as_ref().is_none_or(|asked| (&asked.language, &asked.lines) != (&open.language, &open.lines));
+                wanted = is_new.then_some(open);
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        let (Some(service), Some(open)) = (&service, wanted.take()) else { continue };
+        let begin = Instant::now();
+        let result = service.translate_open(&open.language, &open.before, &open.lines);
+        next = (begin + OFTEN).max(Instant::now() + begin.elapsed());
+        match result {
+            Ok(answers) => {
+                let pairs: Vec<_> = open.lines.iter().cloned().zip(answers).filter_map(|(text, answer)| Some((text, answer?))).collect();
+                drafts.add(&open.language, &pairs);
+                if !pairs.is_empty() {
+                    report(Outcome::Early(open.language.clone(), pairs));
+                }
+            }
+            Err(Problem::Wait(_, later)) => next = next.max(Instant::now() + later.unwrap_or(5 * OFTEN).min(REFUSED)),
+            Err(Problem::Stop(_)) => next = Instant::now() + REFUSED,
+        }
+        asked = Some(open);
+    }
+}
+
+fn work(orders: &Receiver<Order>, translations: &Translations, drafts: &Drafts, report: &dyn Fn(Outcome)) {
     /// How much goes into one request.
     const LINES: usize = 20;
     const LETTERS: usize = 4000;
@@ -424,6 +668,14 @@ fn work(orders: &Receiver<Order>, translations: &Translations, report: &dyn Fn(O
                 for text in lines {
                     if let Some(translation) = translations.get(&meeting, &language, &text) {
                         known.push((text, translation));
+                    } else if let Some(translation) = drafts.get(&language, &text) {
+                        translations.add(&meeting, &language, &[(text.clone(), translation.clone())]);
+                        if before.0 != meeting {
+                            before = (meeting.clone(), VecDeque::new());
+                        }
+                        before.1.push_back(text.clone());
+                        before.1.drain(..before.1.len().saturating_sub(BEFORE));
+                        known.push((text, translation));
                     } else if !waiting.iter().any(|w| w.text == text && w.meeting == meeting && w.language == language) {
                         waiting.push_back(Waiting { meeting: meeting.clone(), language: language.clone(), text, is_alone: false });
                     }
@@ -453,7 +705,13 @@ fn work(orders: &Receiver<Order>, translations: &Translations, report: &dyn Fn(O
         if before.0 != meeting {
             before = (meeting.clone(), VecDeque::new());
         }
-        match service.translate(&language, before.1.make_contiguous(), &lines) {
+        let coming = |begun: Vec<Option<String>>| {
+            let pairs: Vec<_> = lines.iter().zip(begun).filter_map(|(text, begun)| Some((text.clone(), begun?))).collect();
+            if !pairs.is_empty() {
+                report(Outcome::Coming(language.clone(), pairs));
+            }
+        };
+        match service.translate(&language, before.1.make_contiguous(), &lines, &coming) {
             Ok(answers) => {
                 (pause, failures) = (None, 0);
                 waiting.drain(..count);
@@ -516,7 +774,7 @@ impl Key {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::Write;
     use std::net::TcpListener;
 
     /// Answers each request with the next of these, and tells what it got: the headers and the body.
@@ -564,7 +822,7 @@ mod tests {
     #[test]
     fn asks_as_openai_wants_it() {
         let (address, requests) = serve(vec![says("1: Hallo.\n2: Wie geht es?")]);
-        let answer = service(&address).translate("German", &texts(&["Before."]), &texts(&["Hello.", "How are you?"])).unwrap();
+        let answer = service(&address).translate("German", &texts(&["Before."]), &texts(&["Hello.", "How are you?"]), &|_| {}).unwrap();
         assert_eq!(answer, [Some("Hallo.".to_string()), Some("Wie geht es?".to_string())]);
         let (head, body) = requests.recv().unwrap();
         assert!(head.starts_with("POST /v1/chat/completions HTTP/1.1"), "{head}");
@@ -572,7 +830,124 @@ mod tests {
         assert_eq!(body["model"], "some-model");
         assert!(body["messages"][0]["content"].as_str().unwrap().contains("into German"));
         assert!(body["messages"][1]["content"].as_str().unwrap().ends_with("Before.\n\nTranslate:\n1: Hello.\n2: How are you?\n"));
-        assert_eq!(body.as_object().unwrap().len(), 2, "nothing that some services refuse");
+        assert_eq!(body["reasoning_effort"], "none");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body.as_object().unwrap().len(), 4, "nothing that some services refuse");
+    }
+
+    #[test]
+    fn finds_out_how_little_a_model_can_think() {
+        let refuses = || (400, "", r#"{"error":{"message":"Unsupported value: 'reasoning_effort'"}}"#.to_string());
+        let ask = |answers| {
+            let (address, requests) = serve(answers);
+            let service = service(&address);
+            let twice = [0; 2].map(|_| service.translate("German", &[], &texts(&["Yes."]), &|_| {}));
+            (twice, requests.try_iter().map(|r| r.1["reasoning_effort"].as_str().map(str::to_string)).collect::<Vec<_>>())
+        };
+        let some = |effort: &str| Some(effort.to_string());
+        let ja = || Ok(vec![some("Ja.")]);
+        assert_eq!(ask(vec![refuses(), says("1: Ja."), says("1: Ja.")]), ([ja(), ja()], vec![some("none"), some("minimal"), some("minimal")]));
+        let (answers, efforts) = ask(vec![refuses(), refuses(), refuses(), says("1: Ja."), says("1: Ja.")]);
+        assert_eq!((answers, efforts), ([ja(), ja()], vec![some("none"), some("minimal"), some("low"), None, None]));
+        // Something else is wrong
+        let (answers, efforts) = ask((0..10).map(|_| refuses()).collect());
+        assert!(answers.iter().all(|a| matches!(a, Err(Problem::Stop(why)) if why.contains("refuses (400)"))));
+        assert_eq!(efforts.len(), 10);
+    }
+
+    fn piece(text: &str) -> String {
+        format!("data: {}\n\n", serde_json::json!({ "choices": [{ "delta": { "content": text }, "finish_reason": null }] }))
+    }
+
+    #[test]
+    fn shows_the_answer_while_it_comes() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/v1", listener.local_addr().unwrap());
+        let (seen, was_seen) = channel::<Vec<Option<String>>>();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 10_000]).unwrap();
+            write!(stream, "HTTP/1.1 200 X\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();
+            let mut send = |text: String| write!(stream, "{:x}\r\n{text}\r\n", text.len()).unwrap();
+            send(": wait\n\n".into());
+            send(piece("1: Guten"));
+            // The rest is only sent once this was shown
+            let first = was_seen.recv_timeout(Duration::from_secs(10)).expect("the first words before the end");
+            send(piece(" Tag.\n2: Ja."));
+            send("data: [DONE]\n\n".into());
+            first
+        });
+        let lines = texts(&["Good day.", "Yes."]);
+        let answer = service(&address).translate("German", &[], &lines, &|begun| drop(seen.send(begun))).unwrap();
+        assert_eq!(answer, [Some("Guten Tag.".to_string()), Some("Ja.".to_string())]);
+        assert_eq!(server.join().unwrap(), [Some("Guten …".to_string()), None]);
+    }
+
+    #[test]
+    fn translates_what_is_still_being_said() {
+        let temporary = tempfile::tempdir().unwrap();
+        let translations = Translations::new(temporary.path().join("translations"));
+        let (address, requests) = serve(vec![says("1: Guten Morgen"), says("1: Guten Morgen, alle.")]);
+        let (send, outcomes) = channel();
+        let translator = Translator::new(translations.clone(), move |outcome| drop(send.send(outcome)));
+        translator.set_service(Some(service(&address)));
+        let hear = |text: &str| translator.hear("German", texts(&["Before."]), texts(&[text]));
+        let next = || outcomes.recv_timeout(Duration::from_secs(10)).unwrap();
+        let early = |text: &str, translation: &str| Outcome::Early("German".into(), vec![(text.into(), translation.into())]);
+        hear("Good"); // too little
+        hear("Good morning");
+        let begin = Instant::now();
+        assert_eq!(next(), early("Good morning", "Guten Morgen"));
+        hear("Good morning"); // the same
+        hear("Good morning every");
+        hear("Good morning everyone.");
+        assert_eq!(next(), early("Good morning everyone.", "Guten Morgen, alle."));
+        assert!(begin.elapsed() > Duration::from_millis(1800), "not too often");
+        let meeting = Path::new("Weekly.txt");
+        assert_eq!(translations.get(meeting, "German", "Good morning everyone."), None, "it is not final");
+        translator.translate(meeting, "German", texts(&["Good morning everyone."]));
+        assert_eq!(next(), Outcome::Translated(meeting.into(), "German".into(), vec![("Good morning everyone.".into(), "Guten Morgen, alle.".into())]));
+        assert!(translations.get(meeting, "German", "Good morning everyone.").is_some());
+        let asked: Vec<_> = requests.try_iter().map(|r| r.1["messages"][1]["content"].as_str().unwrap().to_string()).collect();
+        assert_eq!(asked.len(), 2, "no request for what is translated already");
+        assert!(asked[1].contains("rest:\nBefore.\n") && asked[1].ends_with("1: Good morning everyone.\n"), "{asked:?}");
+    }
+
+    #[test]
+    fn asks_without_pieces_where_they_are_refused() {
+        let refuses = (400, "", r#"{"error":{"message":"Your organization must be verified to stream this model."}}"#.to_string());
+        let (address, requests) = serve(vec![refuses, says("1: Ja."), says("1: Ja.")]);
+        for _ in 0..2 {
+            assert_eq!(service(&address).translate("German", &[], &texts(&["Yes."]), &|_| {}), Ok(vec![Some("Ja.".to_string())]));
+        }
+        let asked: Vec<_> = requests.try_iter().map(|r| (r.1["reasoning_effort"].clone(), r.1["stream"] == true)).collect();
+        assert_eq!(asked, [("none".into(), true), ("none".into(), false), ("none".into(), false)]);
+    }
+
+    #[test]
+    fn half_an_answer_is_not_taken_for_all_of_it() {
+        let (address, requests) = serve(vec![(200, "", piece("1: Ja, a")), says("1: Ja, aber.")]);
+        assert_eq!(service(&address).translate("German", &[], &texts(&["Yes, but."]), &|_| {}), Ok(vec![Some("Ja, aber.".to_string())]));
+        assert_eq!(requests.try_iter().map(|r| r.1["stream"] == true).collect::<Vec<_>>(), [true, false]);
+    }
+
+    #[test]
+    fn an_answer_in_pieces_can_fail() {
+        let answer = |body: String| {
+            let (address, _requests) = serve(vec![(200, "", body)]);
+            service(&address).translate("German", &[], &texts(&["Yes."]), &|_| {})
+        };
+        assert!(matches!(answer(piece("1: J") + "data: {\"error\":{\"message\":\"overloaded\"}}\n\n"), Err(Problem::Wait(..))));
+    }
+
+    #[test]
+    fn shows_only_what_is_surely_a_translation() {
+        let some = |all: &[&str]| all.iter().map(|t| Some(t.to_string()).filter(|t| !t.is_empty())).collect::<Vec<_>>();
+        assert_eq!(begun("1: One\n2: Tw", 3), some(&["One", "Tw …", ""]));
+        for nothing in ["", "1", "1:", "Here is", "<think>1: no", "<think>1: no</think>\n1"] {
+            assert_eq!(begun(nothing, 1), [None], "{nothing}");
+        }
+        assert_eq!(begun("<think>1: no</think>\n1: Ye", 1), some(&["Ye …"]));
     }
 
     #[test]
@@ -607,7 +982,7 @@ mod tests {
     fn says_what_the_user_can_do() {
         let fails = |status, header, body: &str| {
             let (address, _requests) = serve(vec![(status, header, body.to_string())]);
-            service(&address).translate("German", &[], &texts(&["Hello."])).unwrap_err()
+            service(&address).translate("German", &[], &texts(&["Hello."]), &|_| {}).unwrap_err()
         };
         let Problem::Stop(why) = fails(401, "", r#"{"error":{"message":"Incorrect API key provided: secr***"}}"#) else { panic!() };
         assert!(why.ends_with("doesn't accept the key"), "{why}");
@@ -617,7 +992,7 @@ mod tests {
         assert!(matches!(fails(503, "", "<html>"), Problem::Wait(..)));
         assert!(matches!(fails(302, "Location: http://127.0.0.1:1/\r\n", ""), Problem::Stop(_)), "the key goes nowhere else");
         assert!(matches!(fails(200, "", "<html>"), Problem::Stop(why) if why.contains("/v1")));
-        assert!(matches!(service("http://127.0.0.1:1/v1").translate("German", &[], &texts(&["Hello."])), Err(Problem::Wait(..))));
+        assert!(matches!(service("http://127.0.0.1:1/v1").translate("German", &[], &texts(&["Hello."]), &|_| {}), Err(Problem::Wait(..))));
     }
 
     #[test]

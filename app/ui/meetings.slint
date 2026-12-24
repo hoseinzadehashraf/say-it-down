@@ -63,6 +63,8 @@ export component MeetingsWindow inherits Window {
     callback translate-toggled(bool);
     callback translate-language-changed(int);
     callback translate-rest-clicked();
+    in-out property <bool> translate-early: true;
+    callback translate-early-changed(bool);
 
     // The service that translates
     in-out property <bool> setting-up;
@@ -193,6 +195,11 @@ export component MeetingsWindow inherits Window {
                     PlainButton { text: "Set up"; clicked => { root.set-up-clicked(); } }
                 }
             }
+            if root.translating: CheckBox {
+                text: "Also unfinished sentences";
+                checked <=> root.translate-early;
+                toggled => { root.translate-early-changed(self.checked); }
+            }
             Rectangle { height: 1px; background: Theme.edge; }
             Rectangle {
                 vertical-stretch: 1;
@@ -253,7 +260,7 @@ export component MeetingsWindow inherits Window {
                 alignment: start;
                 Text { text: "Translation"; color: Theme.text; font-size: 16px; font-weight: 600; }
                 Text {
-                    text: "A service of your choice translates what is said: OpenAI, or any other that works the same way, also on your own computer. The words of the meeting are sent to it, without the sound, the names and the times. It may cost money.";
+                    text: "A service of your choice translates what is said: OpenAI, or any other that works the same way, also on your own computer. The words of the meeting are sent to it, without the sound, the names and the times. It may cost money, and more so while \"Also unfinished sentences\" is ticked.";
                     color: Theme.text-quiet;
                     font-size: 12px;
                     wrap: word-wrap;
@@ -416,8 +423,9 @@ export component MeetingsWindow inherits Window {
                                 }
                                 Text {
                                     text: row.translation;
-                                    color: Theme.text;
+                                    color: row.hearing ? Theme.text-quiet : Theme.text;
                                     font-size: 14px;
+                                    font-italic: row.hearing;
                                     wrap: word-wrap;
                                     horizontal-alignment: root.translation-right-to-left ? right : left;
                                 }

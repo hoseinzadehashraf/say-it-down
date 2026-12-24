@@ -1,12 +1,9 @@
 //! Shows the translation next to the text of a meeting, and sets up the service for it.
 
-use super::meetings::{LIST, SECOND, WIDE, resize};
+use super::meetings::{LIST, SECOND, WIDE, begins_alike, resize};
 use super::*;
 use crate::transcripts::{has_draft, put_translations};
-use crate::translate::{Key, Problem, Translations, Translator};
-
-/// In place of a translation that is on its way.
-const COMING: &str = "…";
+use crate::translate::{COMING, Key, Problem, Translations, Translator};
 
 pub struct Translation {
     pub translations: Translations,
@@ -28,6 +25,11 @@ impl Translation {
 /// Whether someone said it, and it is final.
 fn is_said(row: &TextRow) -> bool {
     !row.heading && !row.hearing && !row.time.is_empty()
+}
+
+/// Whether its translation is not complete.
+fn is_awaited(row: &TextRow) -> bool {
+    row.translation.ends_with(COMING) || row.translation.is_empty() && is_said(row)
 }
 
 fn change(rows: &VecModel<TextRow>, new: impl Fn(&TextRow) -> Option<String>) {
@@ -90,6 +92,15 @@ impl App {
                 app.translation.translator.translate(&path, &app.translation_language().1, texts);
             }
             app.count_untranslated();
+        });
+        window.set_translate_early(self.settings.borrow().translate_early);
+        forward!(window, on_translate_early_changed, |app, on| {
+            app.change_settings(|s| s.translate_early = on);
+            if !on {
+                app.translation.translator.hear("", vec![], vec![]);
+                let live = app.meetings.live.borrow().as_ref().map(|live| live.rows.clone());
+                live.inspect(|rows| change(rows, |row| row.hearing.then(String::new)));
+            }
         });
         window.set_translation_in_text(self.settings.borrow().translation_in_text);
         window.set_translation_in_export(self.settings.borrow().translation_in_export);
@@ -215,6 +226,29 @@ impl App {
         self.count_untranslated();
     }
 
+    /// What is still being said, if the user wants that.
+    pub(super) fn translate_open_lines(&self, rows: &VecModel<TextRow>, lines: &[Line]) {
+        /// How many earlier lines help to understand them.
+        const BEFORE: usize = 5;
+        let is_wanted = {
+            let s = self.settings.borrow();
+            s.translate && s.translate_early
+        };
+        if is_wanted {
+            let mut before: Vec<String> = rows.iter().filter(is_said).map(|row| row.text.to_string()).collect();
+            before.drain(..before.len().saturating_sub(BEFORE));
+            let lines = lines.iter().map(|line| line.text.clone()).collect();
+            self.translation.translator.hear(&self.translation_language().1, before, lines);
+        }
+    }
+
+    /// Shows what a line had while it was being said, until its own translation comes.
+    pub(super) fn keep_early(&self, rows: &VecModel<TextRow>, text: &str, early: &str) {
+        if !early.is_empty() {
+            change(rows, |row| (row.translation == COMING && row.text == text).then(|| format!("{early} {COMING}")));
+        }
+    }
+
     /// The one that goes into the Markdown.
     pub(super) fn language_in_export(&self) -> Option<String> {
         let settings = self.settings.borrow();
@@ -266,23 +300,42 @@ impl App {
         }
         *self.translation.trouble.borrow_mut() = match outcome {
             Outcome::Trouble(why) => Some(why),
+            Outcome::Early(language, pairs) => {
+                if self.settings.borrow().translate_early
+                    && language == self.translation_language().1
+                    && let Some(live) = &*self.meetings.live.borrow()
+                {
+                    let of = |row: &TextRow| pairs.iter().find(|(text, _)| begins_alike(text, &row.text)).map(|pair| pair.1.clone());
+                    change(&live.rows, |row| if row.hearing { of(row) } else { None });
+                }
+                // It says nothing about the finished lines
+                return;
+            }
+            Outcome::Coming(language, pairs) => {
+                if language == self.translation_language().1 {
+                    self.show_pairs(pairs);
+                }
+                None
+            }
             Outcome::Translated(path, language, pairs) => {
                 if language == self.translation_language().1 {
                     self.put_into_text(&self.translation.translations.path_now(&path));
-                    let pairs: std::collections::HashMap<String, String> = pairs.into_iter().collect();
-                    // The same words mean the same in any meeting
-                    let new = |row: &TextRow| {
-                        if row.translation == COMING || row.translation.is_empty() && is_said(row) { pairs.get(row.text.as_str()).cloned() } else { None }
-                    };
-                    if let Some(live) = &*self.meetings.live.borrow() {
-                        change(&live.rows, new);
-                    }
-                    change(&self.meetings.rows.borrow(), new);
+                    self.show_pairs(pairs);
                 }
                 None
             }
         };
         self.with_meetings(|window| self.render_translation(window));
+    }
+
+    fn show_pairs(&self, pairs: Vec<(String, String)>) {
+        let pairs: std::collections::HashMap<String, String> = pairs.into_iter().collect();
+        // The same words mean the same in any meeting
+        let new = |row: &TextRow| if is_awaited(row) { pairs.get(row.text.as_str()).cloned() } else { None };
+        if let Some(live) = &*self.meetings.live.borrow() {
+            change(&live.rows, new);
+        }
+        change(&self.meetings.rows.borrow(), new);
     }
 
     fn set_up_service(&self) {
@@ -324,7 +377,7 @@ impl App {
             window.set_is_trying(true);
             window.set_setup_message("".into());
             std::thread::spawn(move || {
-                let result = match service.translate(&language, &[], &["Good morning, shall we start?".into()]) {
+                let result = match service.translate(&language, &[], &["Good morning, shall we start?".into()], &|_| {}) {
                     Ok(answer) if answer.iter().any(Option::is_some) => Ok(()),
                     Ok(_) => Err("The model answered nothing. Try another one.".into()),
                     Err(Problem::Wait(why, _) | Problem::Stop(why)) => Err(why),
@@ -362,6 +415,12 @@ mod tests {
 
     fn row(text: &str, translation: &str) -> TextRow {
         TextRow { time: "10:00:00".into(), text: text.into(), translation: translation.into(), ..TextRow::default() }
+    }
+
+    #[test]
+    fn a_translation_grows_until_it_is_complete() {
+        assert!(["", COMING, "Guten …"].iter().all(|t| is_awaited(&row("Good day.", t))));
+        assert!(!is_awaited(&row("Good day.", "Guten Tag.")));
     }
 
     #[test]
