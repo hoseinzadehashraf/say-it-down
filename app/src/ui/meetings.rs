@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::recording::KINDS;
-use crate::transcripts::{Line, Saved, export, list, name_of, name_speakers, read, rename, speakers};
+use crate::transcripts::{Exported, Line, Saved, Translated, export, list, name_of, name_speakers, read, rename, speakers};
 
 /// The first in the list of languages for a meeting.
 const AS_KEYBOARD: &str = "Same as the keyboard";
@@ -175,12 +175,13 @@ impl App {
                     platform::open_file(path);
                 }
             });
-            forward!(window, on_export_clicked, |app| {
+            forward!(window, on_export_clicked, |app, with_text, with_translation| {
                 if let Some(path) = app.meetings.chosen.borrow().clone() {
-                    let (translations, language) = (app.translation.translations.clone(), app.language_in_export());
+                    let (translations, language) = (app.translation.translations.clone(), app.language_in_export().filter(|_| with_translation));
                     std::thread::spawn(move || {
                         let of = |text: &str| translations.get(&path, language.as_ref()?, text);
-                        let result = export(&path, language.as_deref().map(|language| (language, &of as &dyn Fn(&str) -> Option<String>)));
+                        let translated = language.as_deref().map(|language| Translated { language, of: &of, with_text });
+                        let result = export(&path, translated);
                         tell(News::Exported(path, result.map_err(|e| e.to_string())));
                     });
                 }
@@ -238,13 +239,17 @@ impl App {
         self.render_list();
     }
 
-    fn render_list(&self) {
+    pub(super) fn render_list(&self) {
         let (all, chosen, live) = (self.meetings.all.borrow(), self.meetings.chosen.borrow(), self.meetings.live.borrow());
         self.with_meetings(|window| {
             let item = |m: &Saved| {
                 let people = if m.people.is_empty() { String::new() } else { format!(" · {}", m.people.join(", ")) };
                 let live = live.as_ref().is_some_and(|l| l.path == m.path);
-                let detail = if live { "Being written now".into() } else { format!("{}{people}", m.latest) };
+                let detail = match live {
+                    true => "Being written now".into(),
+                    false if self.is_being_translated(&m.path) => "Translating…".into(),
+                    false => format!("{}{people}", m.latest),
+                };
                 MeetingItem { name: m.name.as_str().into(), detail: detail.into(), live }
             };
             window.set_meetings(ModelRc::new(VecModel::from_iter(all.iter().map(item))));
@@ -269,6 +274,7 @@ impl App {
         self.with_meetings(|window| {
             window.set_naming(false);
             window.set_deleting(false);
+            window.set_exporting(false);
             window.set_setting_up(false);
             window.set_message("".into());
         });
@@ -332,6 +338,7 @@ impl App {
             window.set_is_live(false);
             window.set_naming(false);
             window.set_deleting(false);
+            window.set_exporting(false);
             window.set_message("".into());
         });
         self.render_list();
@@ -370,6 +377,7 @@ impl App {
                 let Live { path, takes_out, .. } = borrowed.take().unwrap();
                 self.translation.translator.hear("", vec![], vec![]);
                 drop(borrowed);
+                self.controller.borrow_mut().translation_goes_on(self.is_being_translated(&path));
                 if takes_out {
                     self.take_out_of_text(&path);
                 }
@@ -471,7 +479,7 @@ impl App {
                 self.with_meetings(|w| w.set_message("Couldn't delete it. Is the file open in another app?".into()));
             }
         } else {
-            self.translation.translator.forget(path);
+            self.forget_translation(path);
             if is_chosen {
                 self.close_text();
                 self.with_meetings(|w| w.set_message(format!("“{}” is in the {}.", name_of(path), platform::BIN).into()));
@@ -480,13 +488,20 @@ impl App {
         self.list_meetings();
     }
 
-    pub(super) fn exported(&self, path: &Path, result: Result<PathBuf, String>) {
+    pub(super) fn exported(&self, path: &Path, result: Result<Exported, String>) {
         let message = match result {
-            Ok(to) => {
+            Ok(Exported::Nothing) => "Nothing is translated into this language yet, so there is nothing to export.".into(),
+            Ok(Exported::To(to, missing)) => {
                 if let Some(folder) = to.parent() {
                     platform::open_file(folder);
                 }
-                format!("Exported as {}, next to the text", to.file_name().unwrap_or_default().to_string_lossy())
+                let name = to.file_name().unwrap_or_default().to_string_lossy();
+                let missing = match missing {
+                    0 => String::new(),
+                    1 => " 1 line has no translation in it.".into(),
+                    n => format!(" {n} lines have no translation in it."),
+                };
+                format!("Exported as {name}, next to the text.{missing}")
             }
             Err(e) => {
                 eprintln!("{}: {e}", path.display());
