@@ -196,6 +196,8 @@ enum Action {
     OpenDownloads,
 }
 
+const TRANSLATION_GOES_ON: &str = "The translation is still going on";
+
 /// A message that is shown for a while.
 struct Notice {
     view: View,
@@ -253,6 +255,8 @@ pub struct Controller<D: Devices> {
     awaited_size: u64,
     meeting: Option<Meeting>,
     last_meeting: Option<PathBuf>,
+    /// Whether some of the meeting that ends has no translation yet.
+    translation_goes_on: bool,
     notice: Option<Notice>,
 }
 
@@ -289,6 +293,7 @@ impl<D: Devices> Controller<D> {
             awaited_size: 0,
             meeting: None,
             last_meeting: None,
+            translation_goes_on: false,
             notice: None,
         };
         controller.set_language(language);
@@ -748,6 +753,23 @@ impl<D: Devices> Controller<D> {
         }
     }
 
+    /// Whether the translation of the meeting that is about to end is not complete yet.
+    pub fn translation_goes_on(&mut self, goes_on: bool) {
+        self.translation_goes_on = goes_on;
+    }
+
+    /// Nothing is left to translate in this meeting, which has ended. `was_long`: the user may not look any more.
+    pub fn translation_ended(&mut self, path: PathBuf, was_long: bool) {
+        let is_awaited = was_long || self.notice.as_ref().is_some_and(|notice| notice.view.detail == TRANSLATION_GOES_ON);
+        if !is_awaited || self.meeting.is_some() || self.listening {
+            return;
+        }
+        let mut view = View::new(Icon::Check, &self.label(), "The translation is complete", name_of(&path));
+        view.action = "Open";
+        self.last_meeting = Some(path);
+        self.tell(view, 30, Some(Action::ShowMeeting));
+    }
+
     fn meeting_ended(&mut self, end: End) {
         let Some(meeting) = self.meeting.take() else { return };
         if !meeting.ending {
@@ -762,7 +784,8 @@ impl<D: Devices> Controller<D> {
                     (true, false) => "The recording is imported",
                     (true, true) => "Imported until you stopped it",
                 };
-                let mut view = View::new(Icon::Check, &label, title, name_of(&path));
+                let detail = if is_import && self.translation_goes_on { TRANSLATION_GOES_ON.into() } else { name_of(&path) };
+                let mut view = View::new(Icon::Check, &label, title, detail);
                 view.action = "Open";
                 self.last_meeting = Some(path);
                 (view, 30, Some(Action::ShowMeeting))
@@ -1631,6 +1654,21 @@ mod tests {
         assert_eq!(c.meeting_status(), "Importing, 50:00 of 50:00");
         c.meeting_goes_on(Progress::Ended(End::Saved("a.txt".into())));
         assert_eq!((c.view().title.as_str(), c.view().detail.as_str()), ("The recording is imported", "a"));
+
+        c.import("a.mp3".into());
+        c.meeting_goes_on(Progress::Read(75.0, None));
+        c.translation_goes_on(true);
+        c.meeting_goes_on(Progress::Ended(End::Saved("a.txt".into())));
+        assert_eq!((c.view().title.as_str(), c.view().detail.as_str()), ("The recording is imported", "The translation is still going on"));
+        c.translation_ended("b.txt".into(), false);
+        assert_eq!((c.view().title.as_str(), c.view().detail.as_str(), c.view().action), ("The translation is complete", "b", "Open"));
+        c.act();
+        assert_eq!(log(&mut c).last().unwrap(), "show b.txt");
+        c.translation_ended("c.txt".into(), false);
+        assert_ne!(c.view().detail, "c", "nobody has waited for it");
+        c.translation_ended("c.txt".into(), true);
+        assert_eq!(c.view().detail, "c");
+        c.translation_goes_on(false);
 
         for (end, title) in [
             (End::Saved("a.txt".into()), "Imported until you stopped it"),

@@ -70,7 +70,8 @@ the mouse or the arrow keys, to read it, and to:
 - **Change its name**, above the text. At first it is the date and time. You can do this during the meeting too.
 - **Who spoke?** Give the speakers their names, and they go into the text. If one person became two speakers, give both
   the same name. The next meetings [recognise them](#people-it-knows).
-- **Export** it as Markdown (`.md`) for notes, wikis and the like, or **Open file** in your text editor.
+- **Export** it as Markdown (`.md`) for notes, wikis and the like, or **Open file** in your text editor. With a translation, it
+  asks what you want: both, only the translation, or only the text.
 - **Delete** it. Say It Down asks first, and the text goes to the Recycle Bin. A file that you exported stays.
 
 The meetings are text files in **Documents › Say It Down**, with the same names as in the list:
@@ -149,7 +150,11 @@ and has these switches:
 - **Put it into the text file**: each sentence gets its translation on a line below, once the meeting has ended. While this
   is on, it also goes for each earlier meeting that you open, as far as it is translated. Turn it off, and the translation
   is taken out of the meeting that you have open; others keep theirs.
-- **Put it into the Markdown**: when you export a meeting, the translation is a quote below the sentence.
+- **Export** puts both into the Markdown, with the translation as a quote below each sentence, or only one of them. The
+  translation alone gets a file of its own, such as `Budget (German).md`. A line without a translation is marked in it.
+- **How far it is**: an import is often done before its translation. The window counts the lines, the list says
+  "Translating…", and the round button tells when the translation is complete. If you quit before, open the meeting later and
+  choose **Translate** for the rest.
 - Translations are kept until you delete the text of the meeting.
 
 ### People it knows

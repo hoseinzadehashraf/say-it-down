@@ -78,7 +78,8 @@ export component MeetingsWindow inherits Window {
     callback names-clicked();
     callback save-names-clicked();
     callback open-clicked();
-    callback export-clicked();
+    callback export-clicked(bool, bool);    // with the text, with the translation
+    in-out property <bool> exporting;       // asks which of them
     callback delete-clicked();
     in-out property <bool> deleting;        // asks whether to
     in property <string> bin: "Recycle Bin";
@@ -92,10 +93,10 @@ export component MeetingsWindow inherits Window {
     in property <bool> translate-trouble;
     in property <bool> translation-right-to-left;
     in property <int> untranslated;         // lines of an earlier meeting
+    in property <int> translated-lines;     // of those that are on their way
+    in property <int> lines-to-translate;
     in-out property <bool> translation-in-text;
-    in-out property <bool> translation-in-export;
     callback translation-in-text-changed(bool);
-    callback translation-in-export-changed(bool);
     pure callback find-translate-language(string) -> [int];
     callback translate-toggled(bool);
     callback translate-language-changed(int);
@@ -141,6 +142,7 @@ export component MeetingsWindow inherits Window {
     // What had the focus may be gone
     changed naming => { keys.focus(); }
     changed deleting => { keys.focus(); }
+    changed exporting => { keys.focus(); }
     changed setting-up => { if (!root.setting-up) { keys.focus(); } }
 
     Timer {
@@ -162,7 +164,7 @@ export component MeetingsWindow inherits Window {
     keys := FocusScope {
         capture-key-pressed(e) => {
             if (e.text == Key.Escape) {
-                if (root.setting-up) { root.setting-up = false; } else if (root.deleting) { root.deleting = false; } else if (root.naming) { root.naming = false; } else { root.closed(); }
+                if (root.setting-up) { root.setting-up = false; } else if (root.deleting) { root.deleting = false; } else if (root.exporting) { root.exporting = false; } else if (root.naming) { root.naming = false; } else { root.closed(); }
                 return accept;
             }
             return reject;
@@ -370,12 +372,6 @@ export component MeetingsWindow inherits Window {
                                     on <=> root.translation-in-text;
                                     toggled(on) => { root.translation-in-text-changed(on); }
                                 }
-                                SwitchRow {
-                                    name: "Put it into the Markdown";
-                                    explanation: "When you export a meeting.";
-                                    on <=> root.translation-in-export;
-                                    toggled(on) => { root.translation-in-export-changed(on); }
-                                }
                             }
                             Card {
                                 inset: 16px;
@@ -512,10 +508,18 @@ export component MeetingsWindow inherits Window {
                     ActionButton { text: "Delete"; kind: Kind.danger; clicked => { root.deleting = false; root.delete-clicked(); } }
                     ActionButton { text: "Keep it"; clicked => { root.deleting = false; } }
                 }
-                if !root.is-live && !root.deleting: HorizontalLayout {
+                if !root.is-live && root.exporting && !root.deleting: HorizontalLayout {
+                    spacing: 8px;
+                    Text { horizontal-stretch: 1; text: "Export as Markdown:"; color: Theme.text; font-size: 13px; vertical-alignment: center; overflow: elide; }
+                    ActionButton { text: "Both"; clicked => { root.exporting = false; root.export-clicked(true, true); } }
+                    ActionButton { text: "Only the translation"; clicked => { root.exporting = false; root.export-clicked(false, true); } }
+                    ActionButton { text: "Only the text"; clicked => { root.exporting = false; root.export-clicked(true, false); } }
+                    ActionButton { text: "Cancel"; kind: Kind.quiet; clicked => { root.exporting = false; } }
+                }
+                if !root.is-live && !root.deleting && !root.exporting: HorizontalLayout {
                     spacing: 8px;
                     ActionButton { text: "Who spoke?"; icon: Icons.people; enabled: root.speakers.length > 0; clicked => { root.names-clicked(); } }
-                    ActionButton { text: "Export"; icon: Icons.export; clicked => { root.export-clicked(); } }
+                    ActionButton { text: "Export"; icon: Icons.export; clicked => { if (root.translating) { root.exporting = true; } else { root.export-clicked(true, false); } } }
                     ActionButton { text: "Open file"; kind: Kind.quiet; clicked => { root.open-clicked(); } }
                     Rectangle { horizontal-stretch: 1; }
                     ActionButton { text: "Delete"; kind: Kind.quiet; enabled: !root.is-waiting; clicked => { root.deleting = true; } }
@@ -552,6 +556,21 @@ export component MeetingsWindow inherits Window {
                     if root.translating: ActionButton { text: "Set up"; icon: Icons.set-up; kind: Kind.quiet; clicked => { root.set-up-clicked(); } }
                 }
                 if root.translating && root.translate-trouble: Notice { text: root.translate-status; problem: true; }
+                // In a meeting only the last sentence is on its way, but an import is faster than the translation
+                if root.translating && root.lines-to-translate > 0 && (!root.is-live || root.is-import): HorizontalLayout {
+                    spacing: 12px;
+                    Text {
+                        text: (root.translate-trouble ? "Translation waits: " : "Translating: ") + root.translated-lines + " of " + root.lines-to-translate + (root.lines-to-translate == 1 ? " line" : " lines");
+                        color: Theme.text;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Progress { done: root.translated-lines / max(1, root.lines-to-translate); }
+                    }
+                }
                 if root.translating && !root.is-live && root.untranslated > 0: Notice {
                     text: root.untranslated == 1 ? "1 line is not translated." : root.untranslated + " lines are not translated.";
                     ActionButton { text: "Translate"; clicked => { root.translate-rest-clicked(); } }

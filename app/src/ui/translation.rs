@@ -4,7 +4,8 @@ use super::meetings::{SECOND, WIDE, begins_alike, resize};
 use super::*;
 use crate::transcripts::{has_draft, put_translations};
 use crate::translate::{COMING, Key, Problem, Translations, Translator};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 pub struct Translation {
     pub translations: Translations,
@@ -12,6 +13,29 @@ pub struct Translation {
     key: Key,
     /// Why it does not go on, if so.
     trouble: RefCell<Option<String>>,
+    jobs: RefCell<Vec<Job>>,
+}
+
+/// What is on its way for a meeting. It ends when nothing is left.
+struct Job {
+    /// It may have got another name since.
+    meeting: PathBuf,
+    language: String,
+    /// The lines without a translation yet.
+    left: HashSet<String>,
+    /// How many there were.
+    total: usize,
+    began: Instant,
+}
+
+impl Job {
+    fn add(&mut self, texts: &[String]) {
+        self.total += texts.iter().filter(|text| self.left.insert((*text).clone())).count();
+    }
+
+    fn done(&mut self, pairs: &[(String, String)]) {
+        pairs.iter().for_each(|(text, _)| _ = self.left.remove(text));
+    }
 }
 
 impl Translation {
@@ -19,7 +43,7 @@ impl Translation {
     pub fn new(folder: &Path) -> Translation {
         let translations = Translations::new(folder.join("translations"));
         let translator = Translator::new(translations.clone(), |outcome| tell(News::Translation(outcome)));
-        Translation { translations, translator, key: Key(folder.join("translation.key")), trouble: RefCell::new(None) }
+        Translation { translations, translator, key: Key(folder.join("translation.key")), trouble: RefCell::new(None), jobs: RefCell::default() }
     }
 }
 
@@ -96,9 +120,8 @@ impl App {
             if let Some(path) = path {
                 // At once, also after a problem
                 app.translation.translator.set_service(Some(app.service()));
-                app.translation.translator.translate(&path, &app.translation_language().1, texts);
+                app.send_lines(&path, texts);
             }
-            app.count_untranslated();
         });
         window.set_translate_early(self.settings.borrow().translate_early);
         forward!(window, on_translate_early_changed, |app, on| {
@@ -110,7 +133,6 @@ impl App {
             }
         });
         window.set_translation_in_text(self.settings.borrow().translation_in_text);
-        window.set_translation_in_export(self.settings.borrow().translation_in_export);
         forward!(window, on_translation_in_text_changed, |app, on| {
             app.change_settings(|s| s.translation_in_text = on);
             let Some(path) = app.meetings.chosen.borrow().clone() else { return };
@@ -119,7 +141,6 @@ impl App {
             }
             if on { app.put_into_text(&path) } else { app.take_out_of_text(&path) }
         });
-        forward!(window, on_translation_in_export_changed, |app, on| app.change_settings(|s| s.translation_in_export = on));
         forward!(window, on_set_up_clicked, |app| app.set_up_service());
         forward!(window, on_try_service_clicked, |app| app.try_service());
         forward!(window, on_remove_key_clicked, |app| {
@@ -165,6 +186,7 @@ impl App {
         *self.translation.trouble.borrow_mut() = None;
         // What waits may be for another language
         self.translation.translator.set_service(None);
+        self.translation.jobs.borrow_mut().clear();
         if is_on {
             self.translation.translator.set_service(Some(self.service()));
         }
@@ -174,6 +196,7 @@ impl App {
             self.put_into_text(&path);
         }
         self.with_meetings(|window| self.render_translation(window));
+        self.render_list();
     }
 
     fn render_translation(&self, window: &MeetingsWindow) {
@@ -181,6 +204,71 @@ impl App {
         let trouble = self.translation.trouble.borrow();
         window.set_translate_trouble(trouble.is_some());
         window.set_translate_status(trouble.clone().unwrap_or_else(|| format!("The text is sent to {}", self.service_without_key().host())).into());
+        drop(trouble);
+        self.render_job();
+    }
+
+    /// How far the translation of the chosen meeting is.
+    fn render_job(&self) {
+        let chosen = self.meetings.chosen.borrow();
+        let (done, total) = chosen.as_deref().and_then(|path| self.job(path, |job| (job.total - job.left.len(), job.total))).unwrap_or_default();
+        self.with_meetings(|window| {
+            window.set_translated_lines(done as i32);
+            window.set_lines_to_translate(total as i32);
+        });
+    }
+
+    fn job<T>(&self, path: &Path, get: impl FnOnce(&Job) -> T) -> Option<T> {
+        let jobs = self.translation.jobs.borrow();
+        jobs.iter().find(|job| self.translation.translations.path_now(&job.meeting) == path).map(get)
+    }
+
+    pub(super) fn is_being_translated(&self, path: &Path) -> bool {
+        self.job(path, |_| ()).is_some()
+    }
+
+    fn send_lines(&self, path: &Path, texts: Vec<String>) {
+        if !texts.is_empty() {
+            let language = self.translation_language().1;
+            let is_new = !self.is_being_translated(path);
+            {
+                let mut jobs = self.translation.jobs.borrow_mut();
+                if is_new {
+                    jobs.push(Job { meeting: path.into(), language: language.clone(), left: HashSet::new(), total: 0, began: Instant::now() });
+                }
+                let job = jobs.iter_mut().find(|job| self.translation.translations.path_now(&job.meeting) == path);
+                job.into_iter().for_each(|job| job.add(&texts));
+            }
+            self.translation.translator.translate(path, &language, texts);
+            if is_new {
+                self.render_list();
+            }
+        }
+        self.count_untranslated();
+        self.render_job();
+    }
+
+    fn lines_translated(&self, path: &Path, language: &str, pairs: &[(String, String)]) {
+        /// The last sentences of a meeting take less than this.
+        const LONG: Duration = Duration::from_secs(15);
+        let mut jobs = self.translation.jobs.borrow_mut();
+        let same = |job: &Job| self.translation.translations.path_now(&job.meeting) == path && job.language == language;
+        let Some(i) = jobs.iter().position(same) else { return };
+        jobs[i].done(pairs);
+        if !jobs[i].left.is_empty() {
+            return;
+        }
+        let job = jobs.remove(i);
+        drop(jobs);
+        self.render_list();
+        if !self.is_live(path) {
+            self.control(|c| c.translation_ended(path.into(), job.began.elapsed() > LONG));
+        }
+    }
+
+    pub(super) fn forget_translation(&self, path: &Path) {
+        self.translation.jobs.borrow_mut().retain(|job| self.translation.translations.path_now(&job.meeting) != path);
+        self.translation.translator.forget(path);
     }
 
     /// What is translated already. The rest becomes empty.
@@ -188,9 +276,10 @@ impl App {
         let is_on = self.settings.borrow().translate;
         let language = self.translation_language().1;
         let fill = |rows: &VecModel<TextRow>, path: &Path| {
+            let coming = self.job(path, |job| job.left.clone()).unwrap_or_default();
             change(rows, |row| {
                 let known = if is_on && is_said(row) { self.translation.translations.get(path, &language, &row.text) } else { None };
-                Some(known.unwrap_or_default())
+                Some(known.unwrap_or_else(|| if is_said(row) && coming.contains(row.text.as_str()) { COMING.into() } else { String::new() }))
             })
         };
         if let Some(live) = &*self.meetings.live.borrow() {
@@ -206,6 +295,7 @@ impl App {
             self.translate_new_lines();
         }
         self.count_untranslated();
+        self.render_job();
     }
 
     fn is_live(&self, path: &Path) -> bool {
@@ -220,11 +310,7 @@ impl App {
         let live = self.meetings.live.borrow().as_ref().map(|live| (live.path.clone(), live.rows.clone()));
         let ended = || self.meetings.chosen.borrow().clone().map(|path| (path, self.meetings.rows.borrow().clone()));
         let Some((path, rows)) = live.or_else(ended) else { return };
-        let texts = untranslated(&rows, true);
-        if !texts.is_empty() {
-            self.translation.translator.translate(&path, &self.translation_language().1, texts);
-        }
-        self.count_untranslated();
+        self.send_lines(&path, untranslated(&rows, true));
     }
 
     /// What is still being said, if the user wants that.
@@ -250,10 +336,9 @@ impl App {
         }
     }
 
-    /// The one that goes into the Markdown.
+    /// The one that can go into the Markdown.
     pub(super) fn language_in_export(&self) -> Option<String> {
-        let settings = self.settings.borrow();
-        (settings.translate && settings.translation_in_export).then(|| self.translation_language().1)
+        self.settings.borrow().translate.then(|| self.translation_language().1)
     }
 
     /// While a meeting is being written, nothing else may change its file.
@@ -319,6 +404,7 @@ impl App {
                 None
             }
             Outcome::Translated(path, language, pairs) => {
+                self.lines_translated(&self.translation.translations.path_now(&path), &language, &pairs);
                 if language == self.translation_language().1 {
                     self.put_into_text(&self.translation.translations.path_now(&path));
                     self.show_pairs(pairs, true);
@@ -415,6 +501,17 @@ mod tests {
     fn a_translation_grows_until_it_is_complete() {
         assert!(["", COMING, "Guten …"].iter().all(|t| is_awaited(&row("Good day.", t))));
         assert!(!is_awaited(&row("Good day.", "Guten Tag.")));
+    }
+
+    #[test]
+    fn a_job_counts_each_text_once() {
+        let mut job = Job { meeting: PathBuf::new(), language: String::new(), left: HashSet::new(), total: 0, began: Instant::now() };
+        let texts = |all: &[&str]| all.iter().map(|text| text.to_string()).collect::<Vec<_>>();
+        job.add(&texts(&["Yes.", "No.", "Yes."]));
+        job.add(&texts(&["No.", "Why?"]));
+        assert_eq!((job.left.len(), job.total), (3, 3));
+        job.done(&[("Yes.".into(), "Ja.".into()), ("Another".into(), "Andere".into())]);
+        assert_eq!((job.left.len(), job.total), (2, 3));
     }
 
     #[test]

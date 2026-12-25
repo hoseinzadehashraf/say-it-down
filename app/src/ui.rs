@@ -8,7 +8,7 @@ use crate::people::People;
 use crate::platform::{self, Area, Press};
 use crate::settings::{Folder, Place, Settings};
 use crate::speech::{Dictation, Heard, load_model};
-use crate::transcripts::{Line, Saved, recover};
+use crate::transcripts::{Exported, Line, Saved, recover};
 use crate::translate::{Outcome, Service};
 use crate::typist::Typist;
 use crate::updater::{self, Updater};
@@ -67,7 +67,7 @@ enum News {
     Meetings(Vec<Saved>),
     /// The text of one, if it could be read.
     MeetingRead(PathBuf, Option<Vec<Line>>),
-    Exported(PathBuf, Result<PathBuf, String>),
+    Exported(PathBuf, Result<Exported, String>),
     Deleted(PathBuf, Result<(), String>),
     Translation(Outcome),
     /// The user wants this service, which translated something as a trial, or did not.

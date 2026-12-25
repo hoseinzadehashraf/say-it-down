@@ -96,13 +96,12 @@ fn main() {
     meeting.set_languages(ModelRc::new(VecModel::from_iter(["Same as the keyboard".into()])));
     meeting.set_translate_languages(ModelRc::new(VecModel::from_iter(["German".into()])));
     meeting.set_translate_status("The text is sent to api.openai.com".into());
-    meeting.set_translation_in_export(true);
     meeting.set_service_model("a-small-model".into());
     meeting.window().set_size(slint::LogicalSize::new(1240.0, 520.0));
     meeting.show().unwrap();
 
     // What the window with the meetings shows, one after the other
-    let pages: [fn(&MeetingsWindow); 6] = [
+    let pages: [fn(&MeetingsWindow); 7] = [
         |w| {
             (w.set_has_text(true), w.set_is_live(true), w.set_in_meeting(true), w.set_translating(true));
             (w.set_chosen(0), w.set_status("Writing, 12:34".into()));
@@ -116,10 +115,13 @@ fn main() {
             (w.set_in_meeting(false), w.set_progress(-1.0), w.set_message("".into()), w.set_deleting(true), w.set_translating(true));
             (w.set_untranslated(12), w.set_translate_trouble(true), w.set_translate_status("api.openai.com doesn't accept the key".into()));
         },
-        |w| (w.set_deleting(false), w.set_translating(false), w.set_naming(true)).0,
         |w| {
-            (w.set_naming(false), w.set_translating(true), w.set_translate_trouble(false), w.set_untranslated(0), w.set_setting_up(true));
-            w.set_translate_status("The text is sent to api.openai.com".into());
+            (w.set_deleting(false), w.set_exporting(true), w.set_untranslated(0), w.set_translate_trouble(false));
+            (w.set_translate_status("The text is sent to api.openai.com".into()), w.set_translated_lines(120), w.set_lines_to_translate(340));
+        },
+        |w| (w.set_exporting(false), w.set_lines_to_translate(0), w.set_translating(false), w.set_naming(true)).0,
+        |w| {
+            (w.set_naming(false), w.set_translating(true), w.set_setting_up(true));
         },
     ];
     let views = views();

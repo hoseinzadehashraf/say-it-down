@@ -198,20 +198,43 @@ pub fn file_name(name: &str) -> Option<String> {
     if name.is_empty() { None } else { Some(if is_device { format!("Meeting {name}") } else { name.into() }) }
 }
 
-/// A language, and how a line is in it, if that is known.
-pub type Translated<'a> = (&'a str, &'a dyn Fn(&str) -> Option<String>);
+#[derive(Clone, Copy)]
+pub struct Translated<'a> {
+    pub language: &'a str,
+    /// How a line is in it, if that is known.
+    pub of: &'a dyn Fn(&str) -> Option<String>,
+    /// Otherwise only the translation is wanted.
+    pub with_text: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Exported {
+    /// The file, and how many lines have no translation in it, if one was wanted.
+    To(PathBuf, usize),
+    /// Only the translation was wanted, and there is none.
+    Nothing,
+}
 
 /// Writes the meeting as Markdown, next to its text. A file that the user may have changed is not replaced.
-pub fn export(path: &Path, translated: Option<Translated>) -> io::Result<PathBuf> {
-    let name = name_of(path);
-    let text = markdown(&name, &read(path)?, translated);
+pub fn export(path: &Path, translated: Option<Translated>) -> io::Result<Exported> {
+    let lines = read(path)?;
+    let mut name = name_of(path);
+    let text = markdown(&name, &lines, translated);
+    let said = lines.iter().filter(|line| !line.time.is_empty());
+    let (said, missing) = translated.map_or((0, 0), |t| (said.clone().count(), said.filter(|line| (t.of)(&line.text).is_none()).count()));
+    if let Some(translated) = translated.filter(|t| !t.with_text) {
+        if missing == said {
+            return Ok(Exported::Nothing);
+        }
+        name += &file_name(translated.language).map_or(String::new(), |language| format!(" ({language})"));
+    }
     let mut number = 1;
     loop {
         let again = if number == 1 { String::new() } else { format!(" ({number})") };
         let to = path.with_file_name(format!("{name}{again}.md"));
         match std::fs::read(&to) {
-            Ok(old) if old == text.as_bytes() => return Ok(to),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return save(&to, text.as_bytes()).map(|()| to),
+            Ok(old) if old == text.as_bytes() => return Ok(Exported::To(to, missing)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return save(&to, text.as_bytes()).map(|()| Exported::To(to, missing)),
             Err(e) if number >= 100 => return Err(e),
             _ => number += 1,
         }
@@ -233,13 +256,20 @@ fn markdown(name: &str, lines: &[Line], translated: Option<Translated>) -> Strin
     for (i, line) in lines.iter().enumerate() {
         out += &match line {
             line if !line.time.is_empty() => {
-                let translation = translated.and_then(|(_, of)| of(&line.text)).map_or(String::new(), |t| format!("\n> {}\n", plain(&t)));
-                format!("\n**{}** ({}): {}\n{translation}", plain(&line.name), line.time, plain(&line.text))
+                let translation = translated.and_then(|t| (t.of)(&line.text)).map(|t| plain(&t));
+                let text = plain(&line.text);
+                let said = match (translated, translation) {
+                    (Some(Translated { with_text: false, .. }), Some(translation)) => translation,
+                    (Some(Translated { with_text: false, .. }), None) => format!("{text} *(not translated)*"),
+                    (_, Some(translation)) => format!("{text}\n\n> {translation}"),
+                    (_, None) => text,
+                };
+                format!("\n**{}** ({}): {said}\n", plain(&line.name), line.time)
             }
             line if i == 0 && line.is_heading() => {
                 let people: Vec<String> = speakers(lines).iter().map(|s| plain(&s.name)).collect();
-                let has_any = |t: &Translated| lines.iter().any(|l| !l.time.is_empty() && t.1(&l.text).is_some());
-                let into = translated.filter(has_any).map_or(String::new(), |t| format!("  \nTranslated by a machine into {}", t.0));
+                let has_any = |t: &Translated| lines.iter().any(|l| !l.time.is_empty() && (t.of)(&l.text).is_some());
+                let into = translated.filter(has_any).map_or(String::new(), |t| format!("  \nTranslated by a machine into {}", t.language));
                 format!("\n{}  \nPeople: {}{into}\n", line.text, people.join(", "))
             }
             line if line.is_heading() => format!("\n## {}\n", line.text),
@@ -394,13 +424,13 @@ mod tests {
     fn exports_markdown_and_replaces_nothing() {
         let folder = folder(&[("Q1_plan.txt", &TEXT.replace("Yes: now.", "Use *this* <b> #1"))]);
         let path = folder.path().join("Q1_plan.txt");
-        let first = export(&path, None).unwrap();
-        assert_eq!(first, folder.path().join("Q1_plan.md"));
+        let first = folder.path().join("Q1_plan.md");
+        assert_eq!(export(&path, None).unwrap(), Exported::To(first.clone(), 0));
         let expected = "# Q1\\_plan\n\nMeeting on 2026-03-09 at 23:59, in English  \nPeople: Me, Speaker 1, Speaker 2\n\n**Me** (23:59:54): Shall we start?\n\n**Speaker 1** (00:00:02): Use \\*this\\* \\<b\\> \\#1\n\nmy note\n\n## Continued on 2026-03-10 at 09:00, in Persian\n\n**Speaker 2** (09:00:01): سلام\n";
         assert_eq!(std::fs::read_to_string(&first).unwrap(), expected);
-        assert_eq!(export(&path, None).unwrap(), first, "it is there already");
+        assert_eq!(export(&path, None).unwrap(), Exported::To(first.clone(), 0), "it is there already");
         std::fs::write(&first, "changed by the user").unwrap();
-        assert_eq!(export(&path, None).unwrap(), folder.path().join("Q1_plan (2).md"));
+        assert_eq!(export(&path, None).unwrap(), Exported::To(folder.path().join("Q1_plan (2).md"), 0));
         assert_eq!(std::fs::read_to_string(&first).unwrap(), "changed by the user");
         assert!(export(&folder.path().join("gone.txt"), None).is_err());
     }
@@ -408,12 +438,29 @@ mod tests {
     #[test]
     fn exports_the_translation_too() {
         let of = |text: &str| (text == "Shall we start?").then(|| "Fangen *wir* an?".to_string());
-        let text = markdown("a", &parse(TEXT), Some(("German", &of)));
+        let text = markdown("a", &parse(TEXT), Some(Translated { language: "German", of: &of, with_text: true }));
         assert!(text.contains("People: Me, Speaker 1, Speaker 2  \nTranslated by a machine into German\n"), "{text}");
         assert!(text.contains("**Me** (23:59:54): Shall we start?\n\n> Fangen \\*wir\\* an?\n\n**Speaker 1**"), "{text}");
         assert_eq!(text.matches("\n> ").count(), 1);
         let nothing = |_: &str| None;
-        assert_eq!(markdown("a", &parse(TEXT), Some(("German", &nothing))), markdown("a", &parse(TEXT), None));
+        let german = Translated { language: "German", of: &nothing, with_text: true };
+        assert_eq!(markdown("a", &parse(TEXT), Some(german)), markdown("a", &parse(TEXT), None));
+    }
+
+    #[test]
+    fn exports_only_the_translation() {
+        let folder = folder(&[("a.txt", TEXT)]);
+        let path = folder.path().join("a.txt");
+        let of = |text: &str| (text == "Shall we start?").then(|| "Fangen *wir* an?".to_string());
+        let german = Translated { language: "German", of: &of, with_text: false };
+        let to = folder.path().join("a (German).md");
+        assert_eq!(export(&path, Some(german)).unwrap(), Exported::To(to.clone(), 2));
+        let text = std::fs::read_to_string(to).unwrap();
+        assert!(text.contains("\nTranslated by a machine into German\n\n**Me** (23:59:54): Fangen \\*wir\\* an?\n\n**Speaker 1**"), "{text}");
+        assert!(text.contains("سلام *(not translated)*\n") && !text.contains("Shall we start?") && !text.contains("\n> "), "{text}");
+        let nothing = |_: &str| None;
+        assert_eq!(export(&path, Some(Translated { of: &nothing, ..german })).unwrap(), Exported::Nothing);
+        assert_eq!(export(&path, Some(Translated { with_text: true, ..german })).unwrap(), Exported::To(folder.path().join("a.md"), 2));
     }
 
     #[test]

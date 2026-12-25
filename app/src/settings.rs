@@ -28,9 +28,8 @@ pub struct Settings {
     /// The service for it. Its key is in a file of its own.
     pub translate_address: String,
     pub translate_model: String,
-    /// Whether the translation also goes into the text file of a meeting, and into the Markdown.
+    /// Whether the translation also goes into the text file of a meeting.
     pub translation_in_text: bool,
-    pub translation_in_export: bool,
 }
 
 impl Default for Settings {
@@ -48,7 +47,6 @@ impl Default for Settings {
             translate_address: String::new(),
             translate_model: String::new(),
             translation_in_text: false,
-            translation_in_export: true,
         }
     }
 }
