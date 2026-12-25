@@ -16,6 +16,26 @@ pub struct Voice {
     pub spaced: bool,
 }
 
+impl Voice {
+    /// The name that also tells the two kinds of written Chinese apart.
+    pub fn exact_name(&self) -> &'static str {
+        exact_name(self.code, self.name)
+    }
+
+    /// Whether both are the same language, in the same script.
+    pub fn is_same_language(&self, other: &Voice) -> bool {
+        (self.file, self.code) == (other.file, other.code)
+    }
+}
+
+fn exact_name(code: &str, name: &'static str) -> &'static str {
+    match code {
+        "zh-Hans" => "Chinese (simplified)",
+        "zh-Hant" => "Chinese (traditional)",
+        _ => name,
+    }
+}
+
 /// A keyboard language as the system reports it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Language {
@@ -77,12 +97,7 @@ pub fn all() -> Vec<(&'static str, String)> {
         if VOICES[..i].iter().any(|v| (v.1, v.2) == (file, code)) {
             continue; // another name for the same
         }
-        let name = match code {
-            "zh-Hans" => "Chinese (simplified)",
-            "zh-Hant" => "Chinese (traditional)",
-            _ => name,
-        };
-        all.push((tag, name.to_string()));
+        all.push((tag, exact_name(code, name).to_string()));
     }
     all.sort_by(|a, b| a.1.cmp(&b.1));
     all

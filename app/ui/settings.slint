@@ -1,4 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
+import { LanguageField } from "language.slint";
+import { ServiceCard } from "service.slint";
 import { Theme } from "theme.slint";
 import { ActionButton, ButtonRow, Card, Icons, Heading, Kind, Note, SwitchRow } from "widgets.slint";
 
@@ -17,6 +19,15 @@ export component SettingsWindow inherits Window {
     in property <bool> has-meetings;
     callback push-to-talk-changed(bool);
     callback start-at-login-changed(bool);
+    in-out property <bool> translating;     // what is dictated
+    in property <[string]> translate-languages: ["English"];
+    in property <int> translate-language;
+    in property <string> service;           // whom the words are sent to
+    in-out property <bool> setting-up;      // the service, in place of the settings
+    pure callback find-translate-language(string) -> [int];
+    callback translate-toggled(bool);
+    callback translate-language-changed(int);
+    callback set-up-clicked();
     in property <bool> can-update;          // this app can be replaced by a newer one
     in property <bool> updates-silently;    // and that needs no question
     in-out property <bool> keep-updated;
@@ -46,23 +57,25 @@ export component SettingsWindow inherits Window {
     background: Theme.page;
     default-font-size: 14px;
     width: 480px;
-    height: content.preferred-height;
+    // Some systems have few settings, and the form for the service needs more room
+    height: root.setting-up ? max(content.preferred-height, 540px) : content.preferred-height;
     forward-focus: keys;
     // What had the focus may be gone
     changed showing-people => { root.forgetting = ""; keys.focus(); }
+    changed setting-up => { if (!root.setting-up) { keys.focus(); } }
     changed forgetting => { keys.focus(); }
     changed forgetting-all => { keys.focus(); }
 
     keys := FocusScope {
         capture-key-pressed(e) => {
             if (e.text == Key.Escape) {
-                if (root.forgetting-all) { root.forgetting-all = false; } else if (root.forgetting != "") { root.forgetting = ""; } else if (root.showing-people) { root.showing-people = false; } else { root.closed(); }
+                if (root.setting-up) { root.setting-up = false; } else if (root.forgetting-all) { root.forgetting-all = false; } else if (root.forgetting != "") { root.forgetting = ""; } else if (root.showing-people) { root.showing-people = false; } else { root.closed(); }
                 return accept;
             }
             return reject;
         }
         content := VerticalLayout {
-            visible: !root.showing-people;
+            visible: !root.showing-people && !root.setting-up;
             padding: 16px;
             spacing: 6px;
             height: self.preferred-height;
@@ -75,6 +88,26 @@ export component SettingsWindow inherits Window {
                         : "Off: " + root.shortcut + " or a click on the round button starts, and the next one stops.";
                     on <=> root.push-to-talk;
                     toggled(on) => { root.push-to-talk-changed(on); }
+                }
+                SwitchRow {
+                    name: "Translate what I say";
+                    explanation: self.on ? "Types it in another language. Your words are sent to " + root.service + "."
+                        : "Off: types what you say, in the language that you speak.";
+                    on <=> root.translating;
+                    toggled(on) => { root.translate-toggled(on); }
+                }
+                if root.translating: ButtonRow {
+                    name: "Type in";
+                    LanguageField {
+                        width: 200px;
+                        height: 36px;
+                        name: "Type in";
+                        languages: root.translate-languages;
+                        current: root.translate-language;
+                        find(query) => { return root.find-translate-language(query); }
+                        chosen(index) => { root.translate-language-changed(index); }
+                    }
+                    ActionButton { text: "Set up"; clicked => { root.set-up-clicked(); } }
                 }
             }
 
@@ -147,7 +180,24 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        if root.showing-people: VerticalLayout {
+        if root.setting-up: ScrollView {
+            width: root.width;
+            height: root.height;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                alignment: start;
+                HorizontalLayout {
+                    alignment: start;
+                    ActionButton { text: "Settings"; icon: Icons.back; clicked => { root.setting-up = false; } }
+                }
+                Heading { text: "Translation"; }
+                Note { font-size: 13px; text: "A service of your choice translates what you say: OpenAI, or any other that works the same way, also on your own computer. Your words are sent to it, without the sound. It may cost money." + (root.has-meetings ? " Meetings use the same one." : ""); }
+                ServiceCard {}
+            }
+        }
+
+        if root.showing-people && !root.setting-up: VerticalLayout {
             width: root.width;
             height: root.height;
             padding: 16px;

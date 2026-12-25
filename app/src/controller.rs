@@ -7,7 +7,7 @@ use crate::speech::Heard;
 use crate::transcripts::name_of;
 use crate::updater::APP;
 use crate::voices::{Language, Voice};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -118,6 +118,8 @@ pub trait Devices {
     fn open_downloads(&mut self);
 
     fn type_text(&mut self, text: String);
+    /// Reports back with `translated`, once for each text and in the same order.
+    fn translate(&mut self, text: String, to: &Voice);
     /// Why typed text is still waiting, if it is.
     fn blocked(&self) -> Option<Blocked>;
 
@@ -132,6 +134,8 @@ pub trait Devices {
 
     fn open_microphone_settings(&mut self);
     fn open_typing_settings(&mut self);
+    /// Where the service for the translation is set up.
+    fn open_translation_settings(&mut self);
     /// In the window with all meetings.
     fn show_meeting(&mut self, path: &Path);
 }
@@ -189,6 +193,7 @@ enum Action {
     Retry,
     MicrophoneSettings,
     TypingSettings,
+    TranslationSettings,
     ShowMeeting,
     CancelMeeting,
     UpdateApp,
@@ -197,6 +202,16 @@ enum Action {
 }
 
 const TRANSLATION_GOES_ON: &str = "The translation is still going on";
+
+/// A sentence that is not typed yet, because it or one before it is still being translated.
+struct Spoken {
+    /// As it was said, with the space after it.
+    said: String,
+    /// The language to type it in.
+    to: Voice,
+    /// What to type, once that is known.
+    typed: Option<String>,
+}
 
 /// A message that is shown for a while.
 struct Notice {
@@ -246,6 +261,9 @@ pub struct Controller<D: Devices> {
     pressed_unready: bool,
     /// The finished sentences while the shortcut is held: they can be typed only once its keys are up.
     unwritten: String,
+    /// What dictation is typed in; None for the language that is spoken.
+    translate_to: Option<Voice>,
+    untyped: VecDeque<Spoken>,
     /// None for that of the keyboard.
     meeting_language: Option<Language>,
     /// A meeting that starts once its models are downloaded.
@@ -287,6 +305,8 @@ impl<D: Devices> Controller<D> {
             holding_keys: false,
             pressed_unready: false,
             unwritten: String::new(),
+            translate_to: None,
+            untyped: VecDeque::new(),
             meeting_language: None,
             awaited: None,
             awaited_what: What::New,
@@ -334,6 +354,16 @@ impl<D: Devices> Controller<D> {
             self.stop_listening();
             self.push_to_talk = on;
         }
+    }
+
+    /// What dictation is typed in; None for the language that is spoken. What was said before keeps its own.
+    pub fn set_translate_to(&mut self, to: Option<Voice>) {
+        self.translate_to = to;
+    }
+
+    /// The language that this one is translated into, if it is.
+    fn target(&self, voice: &Voice) -> Option<&Voice> {
+        self.translate_to.as_ref().filter(|to| !to.is_same_language(voice))
     }
 
     /// Does not check now: the user may be about to turn it off again.
@@ -399,7 +429,8 @@ impl<D: Devices> Controller<D> {
     }
 
     fn label(&self) -> String {
-        self.voice.as_ref().map_or_else(|| self.language.label(), |v| v.label.clone())
+        let Some(voice) = &self.voice else { return self.language.label() };
+        self.target(voice).map_or(voice.label.clone(), |to| format!("{}→{}", voice.label, to.label))
     }
 
     pub fn language_name(&self) -> &str {
@@ -540,14 +571,20 @@ impl<D: Devices> Controller<D> {
 
     pub fn heard(&mut self, heard: Heard) {
         match heard {
-            Heard::Said(voice, mut text) => {
-                if voice.spaced {
-                    text.push(' ');
-                }
+            Heard::Said(voice, text) => {
+                let said = if voice.spaced { format!("{text} ") } else { text.clone() };
                 if self.holding_keys {
-                    self.unwritten += &text;
+                    self.unwritten += &said;
                 }
-                self.devices.type_text(text);
+                if let Some(to) = self.target(&voice).cloned() {
+                    self.devices.translate(text, &to);
+                    self.untyped.push_back(Spoken { said, to, typed: None });
+                } else if self.untyped.is_empty() {
+                    self.devices.type_text(said);
+                } else {
+                    // Not before what was said earlier
+                    self.untyped.push_back(Spoken { typed: Some(said.clone()), said, to: voice });
+                }
             }
             Heard::Hearing(words) => self.hearing = words,
             Heard::Stopped => {
@@ -560,6 +597,23 @@ impl<D: Devices> Controller<D> {
                 self.stop_listening();
                 self.model_is_damaged(voice);
             }
+        }
+    }
+
+    /// The first text that waits for its translation has it now, or can't get one: then it is typed as it was said.
+    pub fn translated(&mut self, result: Result<String, String>) {
+        let Some(spoken) = self.untyped.iter_mut().find(|s| s.typed.is_none()) else { return };
+        let space = if spoken.to.spaced { " " } else { "" };
+        spoken.typed = Some(result.as_ref().map_or(spoken.said.clone(), |text| format!("{text}{space}")));
+        while let Some(text) = self.untyped.front().and_then(|s| s.typed.clone()) {
+            self.untyped.pop_front();
+            self.devices.type_text(text);
+        }
+        if let Err(why) = result {
+            eprintln!("translation: {why}");
+            let mut view = View::new(Icon::Alert, &self.label(), "Typed without translation", why);
+            (view.problem, view.action) = (true, "Settings");
+            self.tell(view, 15, Some(Action::TranslationSettings));
         }
     }
 
@@ -1021,7 +1075,8 @@ impl<D: Devices> Controller<D> {
     /// Whether a message disturbs nothing, and nothing is about to take its place.
     fn is_idle(&self) -> bool {
         let is_downloading = self.downloads.values().any(|d| d.problem.is_none());
-        let is_busy = self.listening || self.finishing || self.held_since.is_some() || self.meeting.is_some() || self.awaited.is_some();
+        let is_busy =
+            self.listening || self.finishing || !self.untyped.is_empty() || self.held_since.is_some() || self.meeting.is_some() || self.awaited.is_some();
         !is_busy && !is_downloading && self.notice.is_none() && self.devices.blocked().is_none()
     }
 
@@ -1062,6 +1117,10 @@ impl<D: Devices> Controller<D> {
             }
             Some(Action::MicrophoneSettings) => self.devices.open_microphone_settings(),
             Some(Action::TypingSettings) => self.devices.open_typing_settings(),
+            Some(Action::TranslationSettings) => {
+                self.notice = None;
+                self.devices.open_translation_settings();
+            }
             Some(Action::ShowMeeting) => {
                 self.notice = None;
                 let now = self.meeting.as_ref().and_then(|m| m.path.as_ref());
@@ -1118,14 +1177,18 @@ impl<D: Devices> Controller<D> {
 
         if self.listening || (self.finishing && self.notice.is_none()) {
             let name = self.language_name();
+            let to = self.voice.as_ref().and_then(|voice| self.target(voice));
             let (title, detail) = match (self.listening, held) {
                 (true, _) if !self.sound_comes => ("One moment…", "The microphone is starting".into()),
+                (true, _) if let Some(to) = to => ("Recording…", format!("Speak {name} to type {}", to.name)),
                 (true, true) => ("Recording…", format!("Speak {name}, let go to stop")),
                 (true, false) => ("Recording…", format!("Speak {name}")),
                 (false, _) => ("Finishing…", String::new()),
             };
             let mut view = View::new(recording, &label, title, detail);
-            view.speech = format!("{}{}", self.unwritten, self.hearing);
+            // With the keys held, the first has all that was said
+            let untyped = if self.unwritten.is_empty() { self.untyped.iter().map(|s| s.said.as_str()).collect() } else { self.unwritten.clone() };
+            view.speech = untyped + &self.hearing;
             view.open = self.listening || !view.speech.is_empty();
             view.listening = self.is_recording();
             view.right_to_left = self.voice.as_ref().is_some_and(|v| v.right_to_left);
@@ -1153,6 +1216,12 @@ impl<D: Devices> Controller<D> {
             return (view, None);
         }
 
+        if let Some(spoken) = self.untyped.iter().find(|s| s.typed.is_none()) {
+            let mut view = View::new(Icon::Mic, &label, "Translating…", format!("Into {}", spoken.to.name));
+            view.open = true;
+            return (view, None);
+        }
+
         let Some(voice) = &self.voice else { return (self.unsupported(), None) };
 
         if let Some(download) = self.downloads.get(voice.file) {
@@ -1172,7 +1241,8 @@ impl<D: Devices> Controller<D> {
         if !self.devices.is_installed(voice.file) {
             return (View::new(Icon::Download, &label, format!("{} isn't downloaded yet", voice.name), "Click to download"), None);
         }
-        (View::new(Icon::Mic, &label, voice.name, self.how_to_start()), None)
+        let title = self.target(voice).map_or(voice.name.into(), |to| format!("{}, typed in {}", voice.name, to.name));
+        (View::new(Icon::Mic, &label, title, self.how_to_start()), None)
     }
 }
 
@@ -1267,6 +1337,9 @@ mod tests {
         fn type_text(&mut self, text: String) {
             self.note(format!("type '{text}'"));
         }
+        fn translate(&mut self, text: String, to: &Voice) {
+            self.note(format!("translate '{text}' to {}", to.code));
+        }
         fn blocked(&self) -> Option<Blocked> {
             self.blocked
         }
@@ -1275,6 +1348,9 @@ mod tests {
         }
         fn open_typing_settings(&mut self) {
             self.note("typing settings");
+        }
+        fn open_translation_settings(&mut self) {
+            self.note("translation settings");
         }
         fn start_meeting(&mut self, voice: Voice, what: What) {
             self.note(match what {
@@ -1350,6 +1426,76 @@ mod tests {
             assert_eq!(log(&mut c), ["start en", "mic on", "mic off", "stop", "type 'Hello. '"]);
             assert_eq!(c.view().title, "English");
         }
+    }
+
+    #[test]
+    fn dictation_is_typed_in_another_language() {
+        let mut c = ready(true);
+        c.set_translate_to(persian().voice());
+        let view = c.view();
+        assert_eq!((view.title.as_str(), view.label.as_str()), ("English, typed in Persian", "EN→FA"));
+        c.hold(false);
+        c.sound_came();
+        assert_eq!(c.view().detail, "Speak English to type Persian");
+        said(&mut c, "One.");
+        c.heard(Heard::Hearing("Two".into()));
+        assert_eq!(c.view().speech, "One. Two", "what is not typed yet stays visible");
+        c.translated(Ok("یک.".into()));
+        assert_eq!(c.view().speech, "Two");
+        c.tick(at(3000), None);
+        c.let_go(false);
+        c.microphone_stopped(None);
+        said(&mut c, "Two.");
+        c.heard(Heard::Stopped);
+        assert_eq!((c.view().title.as_str(), c.view().detail.as_str(), c.view().open), ("Translating…", "Into Persian", true));
+        c.translated(Ok("دو.".into()));
+        assert_eq!(c.view().title, "English, typed in Persian");
+        let all = log(&mut c);
+        assert_eq!(all[2..], ["translate 'One.' to fa", "type 'یک. '", "mic off", "stop", "translate 'Two.' to fa", "type 'دو. '"]);
+    }
+
+    #[test]
+    fn what_needs_no_translation_waits_for_what_was_said_before() {
+        let mut c = ready(false);
+        c.devices.installed.push("fa.tzf".into());
+        c.set_translate_to(english().voice());
+        c.toggle();
+        said(&mut c, "Zero.");
+        c.tick(at(2000), Some(persian()));
+        said(&mut c, "یک");
+        said(&mut c, "دو");
+        c.tick(at(3000), Some(english()));
+        said(&mut c, "Three.");
+        log(&mut c);
+        c.translated(Ok("One".into()));
+        assert_eq!(log(&mut c), ["type 'One '"]);
+        c.translated(Ok("Two".into()));
+        assert_eq!(log(&mut c), ["type 'Two '", "type 'Three. '"]);
+        said(&mut c, "Four.");
+        assert_eq!(log(&mut c), ["type 'Four. '"]);
+    }
+
+    #[test]
+    fn without_a_translation_the_words_are_typed_as_they_were_said() {
+        let mut c = ready(false);
+        // Chinese has no spaces between sentences, but the English words do
+        c.set_translate_to(Language::new("zh", "").voice());
+        c.toggle();
+        said(&mut c, "One.");
+        said(&mut c, "Two.");
+        c.toggle();
+        c.microphone_stopped(None);
+        c.heard(Heard::Stopped);
+        log(&mut c);
+        c.translated(Err("example.org doesn't accept the key".into()));
+        c.translated(Ok("二。".into()));
+        c.translated(Ok("nobody waits for this".into()));
+        assert_eq!(log(&mut c), ["type 'One. '", "type '二。'"]);
+        let view = c.view();
+        assert_eq!((view.title.as_str(), view.detail.as_str(), view.problem), ("Typed without translation", "example.org doesn't accept the key", true));
+        c.act();
+        assert_eq!(log(&mut c), ["translation settings"]);
+        assert_eq!(c.view().title, "English, typed in Chinese");
     }
 
     #[test]

@@ -268,7 +268,7 @@ export component FloatingButton inherits Window {
                     y: (parent.height - 32px) / 2 + 18px;
                     text: root.label;
                     color: parent.ink;
-                    font-size: 11px;
+                    font-size: root.label.character-count > 3 ? 9px : 11px; // such as "FA→EN"
                     font-weight: 700;
                 }
             }

@@ -9,7 +9,7 @@ use crate::platform::{self, Area, Press};
 use crate::settings::{Folder, Place, Settings};
 use crate::speech::{Dictation, Heard, load_model};
 use crate::transcripts::{Exported, Line, Saved, recover};
-use crate::translate::{Outcome, Service};
+use crate::translate::{Interpreter, Outcome, Service};
 use crate::typist::Typist;
 use crate::updater::{self, Updater};
 use crate::voiceprint::VoicePrinter;
@@ -40,7 +40,7 @@ mod translation;
 const VOICES: &str = "voices.json";
 
 use meetings::Meetings;
-use translation::Translation;
+use translation::{Purpose, Translation};
 
 const TICK: Duration = Duration::from_millis(150);
 /// With push to talk, moving the mouse this soon after pressing drags the button; later, the user is talking.
@@ -71,7 +71,10 @@ enum News {
     Deleted(PathBuf, Result<(), String>),
     Translation(Outcome),
     /// The user wants this service, which translated something as a trial, or did not.
-    ServiceTried(Service, Result<(), String>),
+    ServiceTried(Service, Purpose, Result<(), String>),
+    /// What was dictated, in the language to type it in, or why it is not.
+    Interpreted(Result<String, String>),
+    SetUpTranslation,
     /// The models, and the version of a newer app.
     UpdatesChecked(bool, Result<Updated, Problem>, Result<Option<String>, Problem>),
     AppInstalled(Result<(), Problem>),
@@ -107,6 +110,7 @@ struct Machine {
     microphone: Microphone,
     dictation: Dictation,
     typist: Typist,
+    pub interpreter: Interpreter,
     store: Arc<ModelStore>,
     /// None if this app can't be updated by itself.
     updater: Option<Arc<Updater>>,
@@ -188,6 +192,9 @@ impl Devices for Machine {
     fn type_text(&mut self, text: String) {
         self.typist.type_text(text);
     }
+    fn translate(&mut self, text: String, to: &Voice) {
+        self.interpreter.translate(to.exact_name(), text);
+    }
     fn blocked(&self) -> Option<Blocked> {
         self.typist.blocked()
     }
@@ -220,6 +227,9 @@ impl Devices for Machine {
     }
     fn open_typing_settings(&mut self) {
         platform::open_typing_settings();
+    }
+    fn open_translation_settings(&mut self) {
+        tell(News::SetUpTranslation);
     }
 }
 
@@ -339,6 +349,7 @@ pub fn run(test: Option<Test>) -> Result<Option<PathBuf>, slint::PlatformError> 
         microphone,
         dictation,
         typist,
+        interpreter: Interpreter::new(|result| tell(News::Interpreted(result))),
         store,
         updater,
         meeting: None,
@@ -384,6 +395,7 @@ pub fn run(test: Option<Test>) -> Result<Option<PathBuf>, slint::PlatformError> 
     }
     APP.set(Some(app.clone()));
     app.use_meeting_language();
+    app.use_dictation_language();
     app.controller.borrow_mut().set_keeps_updated(app.settings.borrow().keep_updated);
     app.connect();
     if let Some(path) = recovered {
@@ -482,7 +494,11 @@ impl App {
             News::Exported(path, result) => return self.exported(&path, result),
             News::Deleted(path, result) => return self.deleted(&path, result),
             News::Translation(outcome) => return self.translated(outcome),
-            News::ServiceTried(service, result) => return self.service_tried(service, result),
+            News::ServiceTried(service, purpose, result) => return self.service_tried(service, purpose, result),
+            News::SetUpTranslation => {
+                self.open_settings();
+                return self.set_up_service(Purpose::Dictation);
+            }
             News::Meeting(progress) => {
                 self.meeting_goes_on(&progress);
                 return self.control(|c| c.meeting_goes_on(progress));
@@ -499,11 +515,13 @@ impl App {
             | News::Deleted(..)
             | News::Translation(_)
             | News::ServiceTried(..)
+            | News::SetUpTranslation
             | News::Restart
             | News::Meeting(_) => {}
             News::VoicePrintsDownloaded(result) => c.voice_prints_downloaded(result),
             News::MicrophoneStopped(problem) => c.microphone_stopped(problem),
             News::Heard(heard) => c.heard(heard),
+            News::Interpreted(result) => c.translated(result),
             News::Progress(file, done, total) => c.download_progress(file, done, total),
             News::Downloaded(voice, result) => c.downloaded(voice, result),
             News::UpdatesChecked(asked, models, app) => c.updates_checked(asked, models, app),
@@ -723,6 +741,7 @@ impl App {
                 app.change_settings(|s| s.push_to_talk = on);
                 app.control(|c| c.set_push_to_talk(on));
             });
+            self.prepare_dictation(&window);
             forward!(window, on_start_at_login_changed, |app, on| {
                 app.startup.set(on, &app.program);
                 app.change_settings(|s| s.start_at_login = Some(on));
@@ -751,6 +770,7 @@ impl App {
         window.set_remember_voices(self.settings.borrow().remember_voices);
         window.set_start_at_login(self.startup.is_on());
         window.set_keep_updated(self.settings.borrow().keep_updated);
+        self.render_dictation();
         window.global::<Theme>().set_animated(platform::is_animated());
         if let Err(e) = window.show() {
             eprintln!("settings: {e}");

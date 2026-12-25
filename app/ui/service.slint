@@ -1,0 +1,63 @@
+// The service that translates, for meetings and for dictation. Both windows set it up with this form.
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { ActionButton, Card, Kind, Note, Notice } from "widgets.slint";
+
+export global ServiceForm {
+    in-out property <string> address;
+    in-out property <string> key;
+    in-out property <string> model;
+    in property <bool> has-key;
+    in property <bool> is-trying;
+    in property <string> message;
+    in property <bool> worked;              // the message is good news
+    callback try-clicked();
+    callback remove-key-clicked();
+}
+
+export component ServiceCard inherits Card {
+    inset: 16px;
+    VerticalLayout {
+        spacing: 12px;
+        Text { text: "The service"; color: Theme.text; font-weight: 600; }
+        VerticalLayout {
+            spacing: 4px;
+            Text { text: "Address"; color: Theme.text; font-size: 13px; }
+            LineEdit { text <=> ServiceForm.address; placeholder-text: "https://api.openai.com/v1"; accessible-label: "Address"; enabled: !ServiceForm.is-trying; }
+        }
+        VerticalLayout {
+            spacing: 4px;
+            Text { text: "API key"; color: Theme.text; font-size: 13px; }
+            LineEdit {
+                text <=> ServiceForm.key;
+                input-type: password;
+                placeholder-text: ServiceForm.has-key ? "A key is saved. Leave this empty to keep it." : "Leave this empty if the service needs none";
+                accessible-label: "API key";
+                enabled: !ServiceForm.is-trying;
+            }
+        }
+        VerticalLayout {
+            spacing: 4px;
+            Text { text: "Model"; color: Theme.text; font-size: 13px; }
+            LineEdit {
+                text <=> ServiceForm.model;
+                accessible-label: "Model";
+                enabled: !ServiceForm.is-trying;
+                accepted => { if (ServiceForm.model != "") { ServiceForm.try-clicked(); } }
+            }
+            Note { text: "Its name, as the service writes it. Small and fast ones are best."; }
+        }
+        if ServiceForm.message != "": Notice { text: ServiceForm.message; problem: !ServiceForm.worked; }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            ActionButton {
+                text: ServiceForm.is-trying ? "Trying…" : "Try and save";
+                kind: Kind.main;
+                enabled: !ServiceForm.is-trying && ServiceForm.model != "";
+                clicked => { ServiceForm.try-clicked(); }
+            }
+            if ServiceForm.has-key: ActionButton { text: "Remove the key"; kind: Kind.quiet; enabled: !ServiceForm.is-trying; clicked => { ServiceForm.remove-key-clicked(); } }
+        }
+    }
+}

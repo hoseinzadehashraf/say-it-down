@@ -30,6 +30,10 @@ pub struct Settings {
     pub translate_model: String,
     /// Whether the translation also goes into the text file of a meeting.
     pub translation_in_text: bool,
+    /// Whether dictation is typed in another language than it is spoken in. It uses the same service.
+    pub translate_dictation: bool,
+    /// Into this language, such as "de"; None for English.
+    pub dictate_to: Option<String>,
 }
 
 impl Default for Settings {
@@ -47,6 +51,8 @@ impl Default for Settings {
             translate_address: String::new(),
             translate_model: String::new(),
             translation_in_text: false,
+            translate_dictation: false,
+            dictate_to: None,
         }
     }
 }

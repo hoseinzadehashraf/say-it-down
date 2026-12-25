@@ -2,7 +2,7 @@
 //! cargo run --example preview -- preview.png
 
 use say_it_down::controller::{Icon, View};
-use say_it_down::ui::{FloatingButton, MeetingItem, MeetingsWindow, Palette, SettingsWindow, SpeakerRow, TextRow, Theme, show};
+use say_it_down::ui::{FloatingButton, MeetingItem, MeetingsWindow, Palette, ServiceForm, SettingsWindow, SpeakerRow, TextRow, Theme, show};
 use slint::language::ColorScheme;
 use slint::{ComponentHandle, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
@@ -33,6 +33,10 @@ fn views() -> Vec<View> {
         View { speech: "The meeting starts at nine tomorrow morning. Please bring the report".into(), ..recording.clone() },
         View { speech: "سلام، این یک آزمایش است".into(), right_to_left: true, label: "FA".into(), ..recording },
         View { listening: true, ..view(Icon::Stop, "EN", "Recording…", "Speak English") },
+        view(Icon::Mic, "FA→EN", "Persian, typed in English", "Hold Ctrl+Alt+Space to talk"),
+        View { listening: true, ..view(Icon::Mic, "FA→EN", "Recording…", "Speak Persian to type English") },
+        view(Icon::Mic, "FA→EN", "Translating…", "Into English"),
+        View { problem: true, action: "Settings", ..view(Icon::Alert, "FA→EN", "Typed without translation", "Can't reach api.openai.com") },
         View { listening: true, action: "Open", ..view(Icon::Stop, "EN", "Writing, 12:34", "Speaker 1: Shall we start with the budget?") },
         View { progress: Some(0.4), action: "Cancel", ..view(Icon::Download, "FA", "Preparing the meeting", "Downloading, 24 of 61 MB") },
         View { action: "Open", ..view(Icon::Check, "EN", "The meeting is saved", "2026-03-09 10.02 meeting") },
@@ -58,6 +62,9 @@ fn main() {
     settings.set_has_meetings(true);
     settings.set_remember_voices(true);
     settings.set_people(ModelRc::new(VecModel::from_iter(["Sara".into(), "Tom".into()])));
+    settings.set_translate_languages(ModelRc::new(VecModel::from_iter(["German".into()])));
+    settings.set_service("api.openai.com".into());
+    settings.global::<ServiceForm>().set_model("a-small-model".into());
     settings.set_version(env!("CARGO_PKG_VERSION").into());
     settings.show().unwrap();
     let meeting = MeetingsWindow::new().unwrap();
@@ -96,7 +103,7 @@ fn main() {
     meeting.set_languages(ModelRc::new(VecModel::from_iter(["Same as the keyboard".into()])));
     meeting.set_translate_languages(ModelRc::new(VecModel::from_iter(["German".into()])));
     meeting.set_translate_status("The text is sent to api.openai.com".into());
-    meeting.set_service_model("a-small-model".into());
+    meeting.global::<ServiceForm>().set_model("a-small-model".into());
     meeting.window().set_size(slint::LogicalSize::new(1240.0, 520.0));
     meeting.show().unwrap();
 
@@ -125,7 +132,7 @@ fn main() {
         },
     ];
     let views = views();
-    let before = views.len() + 2;
+    let before = views.len() + 4;
     let turns = before + pages.len();
     let pictures = Rc::new(RefCell::new(Vec::<SharedPixelBuffer<Rgba8Pixel>>::new()));
     let step = std::cell::Cell::new(0);
@@ -154,7 +161,9 @@ fn main() {
         meeting.global::<Theme>().set_dark(is_dark);
         meeting.global::<Palette>().set_color_scheme(scheme);
         let turn = i % turns;
-        settings.set_showing_people(turn == views.len() + 1);
+        settings.set_translating(turn == views.len() + 1);
+        settings.set_setting_up(turn == views.len() + 2);
+        settings.set_showing_people(turn == views.len() + 3);
         if let Some(view) = views.get(turn) {
             show(&button, view);
             button.set_level(0.6);
