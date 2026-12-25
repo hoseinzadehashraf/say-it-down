@@ -4,13 +4,13 @@ Type by talking, in any app. Say It Down is a small round button that stays on t
 and let go: your words are typed where your cursor is, as if you had used the keyboard.
 
 It runs on **Windows, Mac and Linux**, knows **73 languages**, and recognises speech **on your own computer**. What you
-say is never sent anywhere.
+say is never sent anywhere, unless you want it [typed in another language](#typing-in-another-language).
 
 ![Dictating into TextEdit on a Mac](docs/mac.png)
 
 On Windows it can also [write a meeting](#writing-a-meeting): you see the text live, with who says what, and [a translation](#translating-a-meeting) next to it if you want.
 
-**Contents:** [Quick start](#quick-start) · [Using it](#using-it) · [Writing a meeting](#writing-a-meeting) · [Settings](#settings) · [Languages](#languages) ·
+**Contents:** [Quick start](#quick-start) · [Using it](#using-it) · [Typing in another language](#typing-in-another-language) · [Writing a meeting](#writing-a-meeting) · [Settings](#settings) · [Languages](#languages) ·
 [Install](#install) · [Privacy](#privacy) · [If something doesn't work](#if-something-doesnt-work) ·
 [How it works](#how-it-works) · [Development](#development) · [Licence](#licence)
 
@@ -31,6 +31,7 @@ progress.
 | Dictate with the mouse | Hold the left mouse button on the round button. Each sentence is typed as you finish it. |
 | Dictate without holding | Turn **Push to talk** off in the settings. The shortcut or a click then starts, and the next one stops. |
 | Change the language | Switch your keyboard's language as you always do, such as with Win+Space. The button shows the new one. |
+| Speak one language and type another | Turn **Translate what I say** on [in the settings](#typing-in-another-language). |
 | Move the button | Drag it. It settles at the nearer side of the screen and remembers its place. With push to talk, move the mouse as soon as you press; after that you are talking. |
 | Open the settings | Right-click the button, or click the icon by the clock (in the menu bar on a Mac). |
 
@@ -39,8 +40,27 @@ What the button shows, on a light and a dark system:
 ![All states of the button](docs/states.png)
 
 From the top: at rest; under the mouse; waiting for the microphone; recording; the words it hears, live; the same in Persian; recording without
-holding, where a click stops it; writing a meeting; downloading what a meeting needs; a meeting that is saved; downloading a language; a failed download; a problem with the microphone; a new version
+holding, where a click stops it; the four with "FA→EN" are for [typing in another language](#typing-in-another-language); writing a meeting; downloading what a meeting needs; a meeting that is saved; downloading a language; a failed download; a problem with the microphone; a new version
 that is ready; a keyboard language that has no speech model. A red dot on the icon by the clock also means that it is recording.
+
+## Typing in another language
+
+Speak Persian, and have English typed. Turn **Translate what I say** on in the settings, and choose the language next to
+**Type in**. You go on speaking the language of your keyboard, and the button shows both, such as "FA→EN".
+
+Unlike the recognition, this does not happen on your computer. It uses a service that you choose, the same one as for
+[meetings](#translating-a-meeting). The first time, it asks for its address, key and model, and tries them. **Set up** changes them later. With a
+program on your own computer, such as Ollama, nothing leaves it.
+
+- Each sentence is translated when you finish it, and typed as soon as its translation is there. The button says "Translating…" until then,
+  so leave the cursor where the text should go.
+- While you talk, the button shows your own words, as it heard them.
+- If the service can't be reached or refuses, **your own words are typed instead**, and the button says why. Nothing that
+  you said is lost.
+- If you speak the language that you type in, nothing is translated or sent.
+- **What is sent**: the words of the sentence, with up to three from the minute before it, so that the service understands them. The
+  sound is not sent, and Say It Down keeps nothing of it. It may cost money, on your account at the service.
+- A translation can be wrong. Read it before you send it to someone.
 
 ## Writing a meeting
 
@@ -181,6 +201,7 @@ in your meetings that you keep it, and forget those who don't want that.
 ![The settings](docs/settings.png)
 
 - **Push to talk**: on, it records only while you hold the shortcut or the button. Off, you start and stop it. On at first.
+- **Translate what I say**: [types in another language](#typing-in-another-language) than you speak. Off at first.
 - **Start with Windows** (or your Mac, or your computer): opens Say It Down when you sign in. On at first.
 - **Keep Say It Down up to date**: [installs new versions](#updates). On at first.
 - **Meetings and recordings**: **Open** [writes meetings](#writing-a-meeting), and has the list of them. Windows only.
@@ -265,10 +286,11 @@ Turn "Start with…" off in the settings, choose **Quit** there, and delete the 
 ## Privacy
 
 - Speech is recognised on your computer. No sound is sent anywhere or ever saved to disk, and no text is sent anywhere
-  either, unless you switch on the [translation of meetings](#translating-a-meeting). That is off until you set it up.
-- With the translation on, the words of the meeting go to the service that you chose, and to nobody else: the window says
-  to which one. Its key is kept in `translation.key` in the [folder of the app](#remove-it). Windows encrypts it, so that only
-  your account on this computer can read it. The translations are there too, in `translations`.
+  either, unless you switch on the translation [of what you dictate](#typing-in-another-language) or [of meetings](#translating-a-meeting).
+  Each has its own switch, and both are off until you set them up.
+- With a translation on, the words that you dictate, or those of the meeting, go to the service that you chose, and to nobody
+  else: the window says to which one. Its key is kept in `translation.key` in the [folder of the app](#remove-it). Windows encrypts it, so that only
+  your account on this computer can read it. The translations of meetings are there too, in `translations`.
 - What you dictate is not saved either. A meeting is: its text, and only that, goes into a file in your Documents folder,
   and stays until you delete it. Until the meeting ends, its last words are also in `meeting.json` in the
   [folder of the app](#remove-it). If OneDrive or another app backs up that folder, it copies the file too.
@@ -297,6 +319,7 @@ Turn "Start with…" off in the settings, choose **Quit** there, and delete the 
 | "Can't tell voices apart this time" | The model for voices couldn't be downloaded. This meeting has "Others" for all of them, and the next one tries again. |
 | "Couldn't save the meeting" | Check the free space on your disk, and that apps may write in your Documents folder. |
 | "…doesn't accept the key", "…doesn't know this address or model" | The service for the translation refuses. Choose **Set up** next to it. The meeting itself goes on, and so does the translation once it works. |
+| "Typed without translation" | The service for the translation didn't answer or refused, and the line below says why. Your own words were typed. **Settings** opens its address, key and model. |
 | "Couldn't read the recording" | It is damaged, protected against copying, or of a kind that isn't [in the list](#importing-a-recording). Open it in another app, and save it as MP3 or WAV there. |
 | "No words found in the recording" | Usually the **Language that is spoken** isn't set right. Choose the right one and import again. |
 | "Couldn't read all of the recording" | It is damaged from some place on, as when a phone ran out of power. The text until there is saved. |
@@ -352,7 +375,7 @@ cargo test -p say-it-down
 | `app/src/recording.rs` | Reading the sound of a file, for the import |
 | `app/src/transcripts.rs` | The files of meetings: the list, names, Markdown, and what a crash left |
 | `app/src/people.rs` | The voices that are remembered between meetings |
-| `app/src/translate.rs`, `ui/translation.rs` | Translating a meeting: the service, and the text next to the other |
+| `app/src/translate.rs`, `ui/translation.rs` | Translating meetings and dictation: the service, and the text of a meeting next to the other |
 | `app/src/ui/meetings.rs` | The window with the meetings |
 | `app/src/voiceprint.rs`, `speakers.rs` | What a voice is like, and which phrases are of the same person |
 | `app/src/models.rs`, `voices.rs` | Downloading and updating models, and which model a keyboard language uses |

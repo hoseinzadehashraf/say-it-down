@@ -1,36 +1,12 @@
 import { LineEdit, ListView, ScrollView } from "std-widgets.slint";
 import { LanguageField } from "language.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, Card, Glyph, Heading, Icons, Kind, Note, Progress, SwitchRow, Toggle } from "widgets.slint";
+import { ServiceCard } from "service.slint";
+import { ActionButton, Card, Glyph, Heading, Icons, Kind, Note, Notice, Progress, SwitchRow, Toggle } from "widgets.slint";
 
 export struct MeetingItem { name: string, detail: string, live: bool }
 export struct TextRow { time: string, name: string, text: string, heading: bool, hearing: bool, right-to-left: bool, translation: string, tint: int }
 export struct SpeakerRow { name: string, said: string, new-name: string, tint: int }
-
-// Something that has just happened, or that the user may want to do
-component Notice inherits Rectangle {
-    in property <string> text;
-    in property <bool> problem;
-    border-radius: 8px;
-    border-width: root.problem ? 0px : 1px;
-    border-color: Theme.edge;
-    background: root.problem ? Theme.problem-disc : Theme.page;
-    HorizontalLayout {
-        padding: 6px;
-        padding-left: 12px;
-        spacing: 12px;
-        Text {
-            horizontal-stretch: 1;
-            min-height: 24px;
-            text: root.text;
-            color: root.problem ? Theme.problem : Theme.text;
-            font-size: 13px;
-            wrap: word-wrap;
-            vertical-alignment: center;
-        }
-        @children
-    }
-}
 
 component Speaker inherits Text {
     in property <int> tint;
@@ -106,17 +82,7 @@ export component MeetingsWindow inherits Window {
 
     // The service that translates
     in-out property <bool> setting-up;
-    in-out property <string> service-address;
-    in-out property <string> service-key;
-    in-out property <string> service-model;
-    in property <bool> has-key;
-    in property <bool> is-trying;
-    in property <string> setup-message;
-    /// It is good news.
-    in property <bool> setup-worked;
     callback set-up-clicked();
-    callback try-service-clicked();
-    callback remove-key-clicked();
 
     // Goes along with the newest words, unless the user scrolls back
     in-out property <bool> follows: true;
@@ -373,52 +339,7 @@ export component MeetingsWindow inherits Window {
                                     toggled(on) => { root.translation-in-text-changed(on); }
                                 }
                             }
-                            Card {
-                                inset: 16px;
-                                VerticalLayout {
-                                    spacing: 12px;
-                                    Text { text: "The service"; color: Theme.text; font-weight: 600; }
-                                    VerticalLayout {
-                                        spacing: 4px;
-                                        Text { text: "Address"; color: Theme.text; font-size: 13px; }
-                                        LineEdit { text <=> root.service-address; placeholder-text: "https://api.openai.com/v1"; accessible-label: "Address"; enabled: !root.is-trying; }
-                                    }
-                                    VerticalLayout {
-                                        spacing: 4px;
-                                        Text { text: "API key"; color: Theme.text; font-size: 13px; }
-                                        LineEdit {
-                                            text <=> root.service-key;
-                                            input-type: password;
-                                            placeholder-text: root.has-key ? "A key is saved. Leave this empty to keep it." : "Leave this empty if the service needs none";
-                                            accessible-label: "API key";
-                                            enabled: !root.is-trying;
-                                        }
-                                    }
-                                    VerticalLayout {
-                                        spacing: 4px;
-                                        Text { text: "Model"; color: Theme.text; font-size: 13px; }
-                                        LineEdit {
-                                            text <=> root.service-model;
-                                            accessible-label: "Model";
-                                            enabled: !root.is-trying;
-                                            accepted => { root.try-service-clicked(); }
-                                        }
-                                        Note { text: "Its name, as the service writes it. Small and fast ones are best."; }
-                                    }
-                                    if root.setup-message != "": Notice { text: root.setup-message; problem: !root.setup-worked; }
-                                    HorizontalLayout {
-                                        alignment: start;
-                                        spacing: 8px;
-                                        ActionButton {
-                                            text: root.is-trying ? "Trying…" : "Try and save";
-                                            kind: Kind.main;
-                                            enabled: !root.is-trying && root.service-model != "";
-                                            clicked => { root.try-service-clicked(); }
-                                        }
-                                        if root.has-key: ActionButton { text: "Remove the key"; kind: Kind.quiet; enabled: !root.is-trying; clicked => { root.remove-key-clicked(); } }
-                                    }
-                                }
-                            }
+                            ServiceCard {}
                         }
                     }
                 }

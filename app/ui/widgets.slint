@@ -228,6 +228,31 @@ export component Note inherits Text {
     wrap: word-wrap;
 }
 
+// Something that has just happened, or that the user may want to do
+export component Notice inherits Rectangle {
+    in property <string> text;
+    in property <bool> problem;
+    border-radius: 8px;
+    border-width: root.problem ? 0px : 1px;
+    border-color: Theme.edge;
+    background: root.problem ? Theme.problem-disc : Theme.page;
+    HorizontalLayout {
+        padding: 6px;
+        padding-left: 12px;
+        spacing: 12px;
+        Text {
+            horizontal-stretch: 1;
+            min-height: 24px;
+            text: root.text;
+            color: root.problem ? Theme.problem : Theme.text;
+            font-size: 13px;
+            wrap: word-wrap;
+            vertical-alignment: center;
+        }
+        @children
+    }
+}
+
 export component Progress inherits Rectangle {
     in property <float> done;               // 0 to 1
     vertical-stretch: 0;

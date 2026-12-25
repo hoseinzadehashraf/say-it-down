@@ -1,4 +1,4 @@
-//! Shows the translation next to the text of a meeting, and sets up the service for it.
+//! Shows the translation next to the text of a meeting, and sets up the service for it and for dictation.
 
 use super::meetings::{SECOND, WIDE, begins_alike, resize};
 use super::*;
@@ -14,6 +14,13 @@ pub struct Translation {
     /// Why it does not go on, if so.
     trouble: RefCell<Option<String>>,
     jobs: RefCell<Vec<Job>>,
+}
+
+/// What the user sets up the service for. Each has the form in a window of its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Purpose {
+    Meetings,
+    Dictation,
 }
 
 /// What is on its way for a meeting. It ends when nothing is left.
@@ -89,9 +96,7 @@ impl App {
     /// The code of the language to translate into, and its name.
     fn translation_language(&self) -> (String, String) {
         let chosen = self.settings.borrow().translate_to.clone().unwrap_or_else(|| platform::default_language().primary().to_string());
-        let all = voices::all();
-        let found = all.iter().find(|l| l.0 == chosen).or(all.iter().find(|l| l.0 == "en"));
-        found.map_or(("en".into(), "English".into()), |l| (l.0.into(), l.1.clone()))
+        known_language(&chosen)
     }
 
     fn service(&self) -> Service {
@@ -141,19 +146,8 @@ impl App {
             }
             if on { app.put_into_text(&path) } else { app.take_out_of_text(&path) }
         });
-        forward!(window, on_set_up_clicked, |app| app.set_up_service());
-        forward!(window, on_try_service_clicked, |app| app.try_service());
-        forward!(window, on_remove_key_clicked, |app| {
-            if let Err(e) = app.translation.key.save("") {
-                eprintln!("translation: {e}");
-            }
-            app.switch_translation(false);
-            app.with_meetings(|w| {
-                w.set_has_key(false);
-                w.set_setup_worked(true);
-                w.set_setup_message("The key is deleted, and the translation is off.".into());
-            });
-        });
+        forward!(window, on_set_up_clicked, |app| app.set_up_service(Purpose::Meetings));
+        self.prepare_form(&window.global::<ServiceForm>(), Purpose::Meetings);
         if self.settings.borrow().translate {
             self.translation.translator.set_service(Some(self.service()));
             window.set_translating(true);
@@ -163,7 +157,7 @@ impl App {
 
     fn switch_translation(&self, on: bool) {
         if on && self.settings.borrow().translate_model.is_empty() {
-            return self.set_up_service();
+            return self.set_up_service(Purpose::Meetings);
         }
         if on == self.settings.borrow().translate {
             return;
@@ -423,70 +417,170 @@ impl App {
         put(&self.meetings.rows.borrow(), &pairs, is_final);
     }
 
-    fn set_up_service(&self) {
-        let service = self.service();
-        self.with_meetings(|window| {
-            window.set_service_address(service.address.into());
-            window.set_service_model(service.model.into());
-            window.set_service_key("".into());
-            window.set_has_key(!service.key.is_empty());
-            window.set_setup_worked(false);
-            window.set_setup_message("".into());
-            window.set_setting_up(true);
-        });
+    // Dictation ----------------------------------------------------------------------------------------------------
+
+    /// The code of the language that dictation is typed in, if it is translated.
+    fn dictation_language(&self) -> String {
+        known_language(self.settings.borrow().dictate_to.as_deref().unwrap_or("en")).0
     }
 
-    /// The service is used once it has translated something.
-    fn try_service(&self) {
-        let now = self.service();
-        let language = self.translation_language().1;
-        self.with_meetings(|window| {
-            let mut service = Service {
-                address: window.get_service_address().trim().into(),
-                key: window.get_service_key().trim().into(),
-                model: window.get_service_model().trim().into(),
-            };
-            // A saved key only goes to whom it is for
-            if service.key.is_empty() && service.host() == now.host() {
-                service.key = now.key;
+    /// With the settings and the service of now.
+    pub(super) fn use_dictation_language(&self) {
+        let is_on = self.settings.borrow().translate_dictation;
+        let to = if is_on { Language::new(&self.dictation_language(), "").voice() } else { None };
+        let service = is_on.then(|| self.service());
+        self.control(|c| {
+            c.devices.interpreter.set_service(service);
+            c.set_translate_to(to);
+        });
+        self.render_dictation();
+    }
+
+    /// In the settings.
+    pub(super) fn render_dictation(&self) {
+        if let Some(window) = &*self.settings_window.borrow() {
+            let language = self.dictation_language();
+            window.set_translating(self.settings.borrow().translate_dictation);
+            window.set_translate_language(voices::all().iter().position(|l| l.0 == language).map_or(0, |i| i as i32));
+            window.set_service(self.service_without_key().host().into());
+        }
+    }
+
+    pub(super) fn prepare_dictation(&self, window: &SettingsWindow) {
+        window.set_translate_languages(ModelRc::new(VecModel::from_iter(voices::all().into_iter().map(|(_, name)| name.into()))));
+        window.on_find_translate_language(|query| ModelRc::new(VecModel::from_iter(voices::find(&query).into_iter().map(|i| i as i32))));
+        forward!(window, on_translate_toggled, |app, on| app.switch_dictation(on));
+        forward!(window, on_translate_language_changed, |app, index| {
+            let language = voices::all().get(index as usize).map(|l| l.0.to_string());
+            app.change_settings(|s| s.dictate_to = language);
+            app.use_dictation_language();
+        });
+        forward!(window, on_set_up_clicked, |app| app.set_up_service(Purpose::Dictation));
+        self.prepare_form(&window.global::<ServiceForm>(), Purpose::Dictation);
+    }
+
+    fn switch_dictation(&self, on: bool) {
+        if on && self.settings.borrow().translate_model.is_empty() {
+            self.render_dictation(); // it stays off until there is a service
+            return self.set_up_service(Purpose::Dictation);
+        }
+        self.change_settings(|s| s.translate_dictation = on);
+        self.use_dictation_language();
+    }
+
+    // The service --------------------------------------------------------------------------------------------------
+
+    fn with_form(&self, purpose: Purpose, action: impl FnOnce(&ServiceForm)) {
+        match purpose {
+            Purpose::Meetings => self.with_meetings(|window| action(&window.global::<ServiceForm>())),
+            Purpose::Dictation => _ = self.settings_window.borrow().as_ref().map(|window| action(&window.global::<ServiceForm>())),
+        }
+    }
+
+    fn show_form(&self, purpose: Purpose, on: bool) {
+        match purpose {
+            Purpose::Meetings => self.with_meetings(|window| window.set_setting_up(on)),
+            Purpose::Dictation => _ = self.settings_window.borrow().as_ref().map(|window| window.set_setting_up(on)),
+        }
+    }
+
+    fn prepare_form(&self, form: &ServiceForm, purpose: Purpose) {
+        forward!(form, on_try_clicked, |app| app.try_service(purpose));
+        forward!(form, on_remove_key_clicked, |app| {
+            if let Err(e) = app.translation.key.save("") {
+                eprintln!("translation: {e}");
             }
-            window.set_setup_worked(false);
-            if let Err(why) = service.endpoint() {
-                return window.set_setup_message(why.into());
-            }
-            window.set_is_trying(true);
-            window.set_setup_message("".into());
-            std::thread::spawn(move || {
-                let result = match service.translate(&language, &[], &["Good morning, shall we start?".into()], &|_| {}) {
-                    Ok(answer) if answer.iter().any(Option::is_some) => Ok(()),
-                    Ok(_) => Err("The model answered nothing. Try another one.".into()),
-                    Err(Problem::Wait(why, _) | Problem::Stop(why)) => Err(why),
-                };
-                tell(News::ServiceTried(service, result));
+            app.switch_translation(false);
+            app.switch_dictation(false);
+            app.with_form(Purpose::Meetings, |form| form.set_has_key(false));
+            app.with_form(Purpose::Dictation, |form| form.set_has_key(false));
+            app.with_form(purpose, |form| {
+                form.set_worked(true);
+                form.set_message("The key is deleted, and the translation is off.".into());
             });
         });
     }
 
-    pub(super) fn service_tried(&self, service: Service, result: Result<(), String>) {
+    pub(super) fn set_up_service(&self, purpose: Purpose) {
+        let service = self.service();
+        self.with_form(purpose, |form| {
+            form.set_address(service.address.into());
+            form.set_model(service.model.into());
+            form.set_key("".into());
+            form.set_has_key(!service.key.is_empty());
+            form.set_worked(false);
+            form.set_message("".into());
+        });
+        self.show_form(purpose, true);
+    }
+
+    /// The service is used once it has translated something.
+    fn try_service(&self, purpose: Purpose) {
+        let now = self.service();
+        let language = match purpose {
+            Purpose::Meetings => self.translation_language(),
+            Purpose::Dictation => known_language(&self.dictation_language()),
+        };
+        self.with_form(purpose, |form| {
+            let mut service = Service { address: form.get_address().trim().into(), key: form.get_key().trim().into(), model: form.get_model().trim().into() };
+            // A saved key only goes to whom it is for
+            if service.key.is_empty() && service.host() == now.host() {
+                service.key = now.key;
+            }
+            form.set_worked(false);
+            if let Err(why) = service.endpoint() {
+                return form.set_message(why.into());
+            }
+            form.set_is_trying(true);
+            form.set_message("".into());
+            std::thread::spawn(move || {
+                let result = match service.translate(&language.1, &[], &["Good morning, shall we start?".into()], &|_| {}) {
+                    Ok(answer) if answer.iter().any(Option::is_some) => Ok(()),
+                    Ok(_) => Err("The model answered nothing. Try another one.".into()),
+                    Err(Problem::Wait(why, _) | Problem::Stop(why)) => Err(why),
+                };
+                tell(News::ServiceTried(service, purpose, result));
+            });
+        });
+    }
+
+    pub(super) fn service_tried(&self, service: Service, purpose: Purpose, result: Result<(), String>) {
         let result = result.and_then(|()| {
             self.translation.key.save(&service.key).map_err(|e| {
                 eprintln!("translation: {e}");
                 "The key can't be saved. Check the free space on your disk.".into()
             })
         });
-        self.with_meetings(|window| {
-            window.set_is_trying(false);
-            window.set_setup_message(result.clone().err().unwrap_or_default().into());
+        self.with_form(purpose, |form| {
+            form.set_is_trying(false);
+            form.set_message(result.clone().err().unwrap_or_default().into());
             if result.is_ok() {
-                window.set_service_key("".into());
-                window.set_setting_up(false);
+                form.set_key("".into());
             }
         });
-        if result.is_ok() {
-            self.change_settings(|s| (s.translate_address, s.translate_model) = (service.address, service.model));
-            if self.settings.borrow().translate { self.start_translation() } else { self.switch_translation(true) }
+        if result.is_err() {
+            return;
         }
+        self.show_form(purpose, false);
+        self.change_settings(|s| (s.translate_address, s.translate_model) = (service.address, service.model));
+        // The other one uses it too, if it is on
+        if self.settings.borrow().translate {
+            self.start_translation();
+        } else if purpose == Purpose::Meetings {
+            self.switch_translation(true);
+        }
+        if purpose == Purpose::Dictation {
+            self.change_settings(|s| s.translate_dictation = true);
+        }
+        self.use_dictation_language();
     }
+}
+
+/// The code and the name of a language that has a model; English if this one has none.
+fn known_language(code: &str) -> (String, String) {
+    let all = voices::all();
+    let found = all.iter().find(|l| l.0 == code).or(all.iter().find(|l| l.0 == "en"));
+    found.map_or(("en".into(), "English".into()), |l| (l.0.into(), l.1.clone()))
 }
 
 #[cfg(test)]
