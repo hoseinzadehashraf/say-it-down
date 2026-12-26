@@ -29,8 +29,8 @@ pub struct Update {
 /// What dictation reports, from its own thread.
 #[derive(Debug)]
 pub enum Heard {
-    /// A finished sentence, to be typed.
-    Said(Voice, String),
+    /// A finished sentence, to be typed, and the language to type it in if that is another one.
+    Said(Voice, Option<Voice>, String),
     /// The words still open, replacing the previous ones.
     Hearing(String),
     /// All text has been delivered after a stop.
@@ -41,7 +41,7 @@ pub enum Heard {
 
 enum Work {
     Prepare(Voice),
-    Start(Voice),
+    Start(Voice, Option<Voice>),
     SwitchTo(Voice),
     Push(Vec<f32>),
     Stop,
@@ -77,8 +77,9 @@ impl Dictation {
         self.send(Work::Prepare(voice));
     }
 
-    pub fn start(&self, voice: Voice) {
-        self.send(Work::Start(voice));
+    /// `to`: comes back with each sentence.
+    pub fn start(&self, voice: Voice, to: Option<Voice>) {
+        self.send(Work::Start(voice, to));
     }
 
     /// Finishes the sentence so far and goes on in another language.
@@ -117,10 +118,14 @@ impl Worker {
             let Some(work) = self.waiting.pop_front().or_else(|| self.queue.recv().ok()) else { return };
             match work {
                 Work::Prepare(voice) => drop(self.load(&voice)),
-                Work::Start(voice) | Work::SwitchTo(voice) => {
-                    let mut next = Some(voice);
-                    while let Some(voice) = next {
-                        next = self.listen(voice);
+                Work::Start(..) | Work::SwitchTo(_) => {
+                    let mut next = match work {
+                        Work::Start(voice, to) => Some((voice, to)),
+                        Work::SwitchTo(voice) => Some((voice, None)),
+                        _ => None,
+                    };
+                    while let Some((voice, to)) = next {
+                        next = self.listen(voice, to).map(|voice| (voice, None));
                     }
                     self.drop_outdated();
                     (self.report)(Heard::Stopped);
@@ -137,7 +142,7 @@ impl Worker {
     }
 
     /// Listens until told to stop, or to go on in another language, which it returns.
-    fn listen(&mut self, voice: Voice) -> Option<Voice> {
+    fn listen(&mut self, voice: Voice, to: Option<Voice>) -> Option<Voice> {
         let model = self.load(&voice)?;
         // The engine ignores codes it lacks and would then guess among all its languages: refuse instead.
         if !model.langs().iter().any(|l| l.eq_ignore_ascii_case(voice.code)) {
@@ -147,7 +152,7 @@ impl Worker {
         let mut session = start_session(&model, voice.code, Rc::new(Cell::new(1.0)));
         let tell = |update: Update| {
             if !update.finished.is_empty() {
-                (self.report)(Heard::Said(voice.clone(), update.finished));
+                (self.report)(Heard::Said(voice.clone(), to.clone(), update.finished));
             }
             if let Some(open) = update.open {
                 (self.report)(Heard::Hearing(open));
@@ -289,7 +294,7 @@ mod tests {
         let dictation = Dictation::new(|f| PathBuf::from("/nowhere").join(f), move |heard| drop(send.send(heard)));
         let english = crate::voices::Language::new("en", "").voice().unwrap();
         for _ in 0..2 {
-            dictation.start(english.clone());
+            dictation.start(english.clone(), None);
             dictation.push(vec![0.0; 1600]);
             dictation.stop();
             assert!(matches!(receive.recv().unwrap(), Heard::Failed(..)));

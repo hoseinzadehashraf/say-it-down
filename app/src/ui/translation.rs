@@ -16,6 +16,9 @@ pub struct Translation {
     jobs: RefCell<Vec<Job>>,
 }
 
+/// So that the buttons fit on a small screen.
+const MOST_PAIRS: usize = 6;
+
 /// What the user sets up the service for. Each has the form in a window of its own.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Purpose {
@@ -156,7 +159,7 @@ impl App {
     }
 
     fn switch_translation(&self, on: bool) {
-        if on && self.settings.borrow().translate_model.is_empty() {
+        if on && !self.has_service() {
             return self.set_up_service(Purpose::Meetings);
         }
         if on == self.settings.borrow().translate {
@@ -419,53 +422,94 @@ impl App {
 
     // Dictation ----------------------------------------------------------------------------------------------------
 
-    /// The code of the language that dictation is typed in, if it is translated.
-    fn dictation_language(&self) -> String {
-        known_language(self.settings.borrow().dictate_to.as_deref().unwrap_or("en")).0
+    fn has_service(&self) -> bool {
+        let settings = self.settings.borrow();
+        !settings.translate_model.is_empty() && !settings.without_service
     }
 
-    /// With the settings and the service of now.
-    pub(super) fn use_dictation_language(&self) {
-        let is_on = self.settings.borrow().translate_dictation;
-        let to = if is_on { Language::new(&self.dictation_language(), "").voice() } else { None };
-        let service = is_on.then(|| self.service());
+    /// Gives each pair its button, with the settings and the service of now. Without a service there are none.
+    pub(super) fn use_pairs(&self) {
+        let has_service = self.has_service();
+        let voice = |code: &str| Language::new(code, "").voice();
+        let pairs: Vec<Pair> =
+            self.settings.borrow().pairs.iter().filter(|_| has_service).filter_map(|p| Some(Pair { from: voice(&p.from)?, to: voice(&p.to)? })).collect();
+        let service = (!pairs.is_empty()).then(|| self.service());
         self.control(|c| {
             c.devices.interpreter.set_service(service);
-            c.set_translate_to(to);
+            c.set_pairs(pairs);
         });
-        self.render_dictation();
+        self.render_pairs();
     }
 
-    /// In the settings.
-    pub(super) fn render_dictation(&self) {
+    /// Version 0.2.7 translated whatever the keyboard was set to. The first language that needs it gets a button.
+    pub(super) fn keep_earlier_choice(&self, language: &Language) {
+        let settings = self.settings.borrow();
+        if !settings.translate_dictation {
+            return;
+        }
+        let to = known_language(settings.dictate_to.as_deref().unwrap_or("en")).0;
+        drop(settings);
+        let Some(voice) = language.voice() else { return };
+        if Language::new(&to, "").voice().is_some_and(|to| to.is_same_language(&voice)) {
+            return;
+        }
+        let from = code_of(&voice);
+        self.change_settings(|s| {
+            (s.translate_dictation, s.dictate_to) = (false, None);
+            s.pairs.push(LanguagePair { from, to });
+        });
+        self.use_pairs();
+    }
+
+    /// The page for them in the settings.
+    pub(super) fn show_pairs_page(&self, on: bool) {
         if let Some(window) = &*self.settings_window.borrow() {
-            let language = self.dictation_language();
-            window.set_translating(self.settings.borrow().translate_dictation);
-            window.set_translate_language(voices::all().iter().position(|l| l.0 == language).map_or(0, |i| i as i32));
-            window.set_service(self.service_without_key().host().into());
+            window.set_showing_people(false);
+            window.set_setting_up(false);
+            window.set_showing_pairs(on);
         }
     }
 
-    pub(super) fn prepare_dictation(&self, window: &SettingsWindow) {
-        window.set_translate_languages(ModelRc::new(VecModel::from_iter(voices::all().into_iter().map(|(_, name)| name.into()))));
-        window.on_find_translate_language(|query| ModelRc::new(VecModel::from_iter(voices::find(&query).into_iter().map(|i| i as i32))));
-        forward!(window, on_translate_toggled, |app, on| app.switch_dictation(on));
-        forward!(window, on_translate_language_changed, |app, index| {
-            let language = voices::all().get(index as usize).map(|l| l.0.to_string());
-            app.change_settings(|s| s.dictate_to = language);
-            app.use_dictation_language();
+    pub(super) fn render_pairs(&self) {
+        if let Some(window) = &*self.settings_window.borrow() {
+            let row = |pair: &LanguagePair| PairRow { from: place_of(&pair.from), to: place_of(&pair.to) };
+            window.set_pairs(ModelRc::new(VecModel::from_iter(self.settings.borrow().pairs.iter().map(row))));
+            window.set_service(if self.has_service() { self.service_without_key().host().into() } else { "".into() });
+        }
+    }
+
+    pub(super) fn prepare_pairs(&self, window: &SettingsWindow) {
+        window.set_languages(ModelRc::new(VecModel::from_iter(voices::all().into_iter().map(|(_, name)| name.into()))));
+        window.on_find_language(|query| ModelRc::new(VecModel::from_iter(voices::find(&query).into_iter().map(|i| i as i32))));
+        // Most people want English, except from English
+        let spoken = platform::keyboard_language().and_then(|l| l.voice()).or(platform::default_language().voice()).map_or("en".into(), |v| code_of(&v));
+        window.set_from(place_of(&spoken));
+        window.set_to(if spoken == "en" { -1 } else { place_of("en") });
+        window.on_pair_problem(|pairs, from, to| {
+            let is_there = pairs.iter().any(|p| (p.from, p.to) == (from, to));
+            let problem = match () {
+                _ if pairs.row_count() >= MOST_PAIRS => "There is no room for more buttons. Remove one first.",
+                _ if from >= 0 && from == to => "Choose two different languages.",
+                _ if is_there => "There is a button for this already.",
+                _ => "",
+            };
+            problem.into()
+        });
+        forward!(window, on_add_pair_clicked, |app, from, to| {
+            let code = |place: i32| voices::all().get(place as usize).map(|l| l.0.to_string());
+            let (Some(from), Some(to)) = (code(from), code(to)) else { return };
+            app.change_settings(|s| s.pairs.push(LanguagePair { from, to }));
+            app.use_pairs();
+            if !app.has_service() {
+                app.set_up_service(Purpose::Dictation);
+            }
+        });
+        forward!(window, on_remove_pair_clicked, |app, i| {
+            app.change_settings(|s| _ = s.pairs.remove(i as usize));
+            app.use_pairs();
         });
         forward!(window, on_set_up_clicked, |app| app.set_up_service(Purpose::Dictation));
         self.prepare_form(&window.global::<ServiceForm>(), Purpose::Dictation);
-    }
-
-    fn switch_dictation(&self, on: bool) {
-        if on && self.settings.borrow().translate_model.is_empty() {
-            self.render_dictation(); // it stays off until there is a service
-            return self.set_up_service(Purpose::Dictation);
-        }
-        self.change_settings(|s| s.translate_dictation = on);
-        self.use_dictation_language();
     }
 
     // The service --------------------------------------------------------------------------------------------------
@@ -491,7 +535,8 @@ impl App {
                 eprintln!("translation: {e}");
             }
             app.switch_translation(false);
-            app.switch_dictation(false);
+            app.change_settings(|s| s.without_service = true);
+            app.use_pairs();
             app.with_form(Purpose::Meetings, |form| form.set_has_key(false));
             app.with_form(Purpose::Dictation, |form| form.set_has_key(false));
             app.with_form(purpose, |form| {
@@ -519,7 +564,7 @@ impl App {
         let now = self.service();
         let language = match purpose {
             Purpose::Meetings => self.translation_language(),
-            Purpose::Dictation => known_language(&self.dictation_language()),
+            Purpose::Dictation => known_language(self.settings.borrow().pairs.last().map_or("en", |p| &p.to)),
         };
         self.with_form(purpose, |form| {
             let mut service = Service { address: form.get_address().trim().into(), key: form.get_key().trim().into(), model: form.get_model().trim().into() };
@@ -562,18 +607,26 @@ impl App {
             return;
         }
         self.show_form(purpose, false);
-        self.change_settings(|s| (s.translate_address, s.translate_model) = (service.address, service.model));
+        self.change_settings(|s| (s.translate_address, s.translate_model, s.without_service) = (service.address, service.model, false));
         // The other one uses it too, if it is on
         if self.settings.borrow().translate {
             self.start_translation();
         } else if purpose == Purpose::Meetings {
             self.switch_translation(true);
         }
-        if purpose == Purpose::Dictation {
-            self.change_settings(|s| s.translate_dictation = true);
-        }
-        self.use_dictation_language();
+        self.use_pairs();
     }
+}
+
+/// The code of a language, as `voices::all` has it.
+fn code_of(voice: &Voice) -> String {
+    let is_it = |tag: &str| Language::new(tag, "").voice().is_some_and(|v| v.is_same_language(voice));
+    voices::all().into_iter().map(|l| l.0).find(|tag| is_it(tag)).unwrap_or(voice.code).into()
+}
+
+/// Where a language is in `voices::all`.
+fn place_of(code: &str) -> i32 {
+    voices::all().iter().position(|l| l.0 == code).map_or(-1, |i| i as i32)
 }
 
 /// The code and the name of a language that has a model; English if this one has none.

@@ -97,7 +97,8 @@ pub trait Devices {
     fn stop_microphone(&mut self);
 
     fn prepare(&mut self, voice: Voice);
-    fn start_speech(&mut self, voice: Voice);
+    /// `to`: the language to type in, if it is another one. It comes back with each sentence.
+    fn start_speech(&mut self, voice: Voice, to: Option<Voice>);
     fn switch_speech(&mut self, voice: Voice);
     fn stop_speech(&mut self);
     fn refresh_models(&mut self, files: Vec<String>);
@@ -203,8 +204,19 @@ enum Action {
 
 const TRANSLATION_GOES_ON: &str = "The translation is still going on";
 
+/// A button of its own that types what is said in one language in another one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pair {
+    pub from: Voice,
+    pub to: Voice,
+}
+
+/// The button that follows the keyboard. Those of the pairs come after it, from 1.
+const MAIN: usize = 0;
+
 /// A sentence that is not typed yet, because it or one before it is still being translated.
 struct Spoken {
+    from: Voice,
     /// As it was said, with the space after it.
     said: String,
     /// The language to type it in.
@@ -215,6 +227,8 @@ struct Spoken {
 
 /// A message that is shown for a while.
 struct Notice {
+    /// The button that shows it.
+    at: usize,
     view: View,
     until: Duration,
     action: Option<Action>,
@@ -259,10 +273,11 @@ pub struct Controller<D: Devices> {
     held_since: Option<Duration>,
     holding_keys: bool,
     pressed_unready: bool,
+    /// The button that is or was last used to dictate.
+    at: usize,
+    pairs: Vec<Pair>,
     /// The finished sentences while the shortcut is held: they can be typed only once its keys are up.
     unwritten: String,
-    /// What dictation is typed in; None for the language that is spoken.
-    translate_to: Option<Voice>,
     untyped: VecDeque<Spoken>,
     /// None for that of the keyboard.
     meeting_language: Option<Language>,
@@ -304,8 +319,9 @@ impl<D: Devices> Controller<D> {
             held_since: None,
             holding_keys: false,
             pressed_unready: false,
+            at: MAIN,
+            pairs: vec![],
             unwritten: String::new(),
-            translate_to: None,
             untyped: VecDeque::new(),
             meeting_language: None,
             awaited: None,
@@ -335,6 +351,10 @@ impl<D: Devices> Controller<D> {
         {
             self.download(voice);
         }
+        // The user asked for these languages by name
+        while let Some(pair) = self.pairs.iter().find(|p| !self.devices.is_installed(p.from.file) && !self.downloads.contains_key(p.from.file)) {
+            self.download(pair.from.clone());
+        }
         if self.last_update_check.is_none_or(|last| now - last >= UPDATE_EVERY) {
             self.last_update_check = Some(now);
             self.devices.check_updates(false, self.keeps_updated);
@@ -356,14 +376,34 @@ impl<D: Devices> Controller<D> {
         }
     }
 
-    /// What dictation is typed in; None for the language that is spoken. What was said before keeps its own.
-    pub fn set_translate_to(&mut self, to: Option<Voice>) {
-        self.translate_to = to;
+    /// Each gets a button. What was said before is still translated.
+    pub fn set_pairs(&mut self, pairs: Vec<Pair>) {
+        if pairs == self.pairs {
+            return;
+        }
+        self.pairs = pairs;
+        if self.at != MAIN {
+            self.held_since = None;
+            self.start_again = false;
+            self.stop_listening();
+            self.at = MAIN;
+        }
+        self.notice = self.notice.take().filter(|n| n.at == MAIN);
     }
 
-    /// The language that this one is translated into, if it is.
-    fn target(&self, voice: &Voice) -> Option<&Voice> {
-        self.translate_to.as_ref().filter(|to| !to.is_same_language(voice))
+    /// The pair of a button, if it is for one.
+    fn pair(&self, at: usize) -> Option<&Pair> {
+        self.pairs.get(at.checked_sub(1)?)
+    }
+
+    /// The language that is spoken into a button, if it has a model.
+    fn voice_of(&self, at: usize) -> Option<&Voice> {
+        self.pair(at).map(|p| &p.from).or(self.voice.as_ref())
+    }
+
+    /// The button that a sentence was said into.
+    fn button_of(&self, spoken: &Spoken) -> usize {
+        self.pairs.iter().position(|p| (&p.from, &p.to) == (&spoken.from, &spoken.to)).map_or(MAIN, |i| i + 1)
     }
 
     /// Does not check now: the user may be about to turn it off again.
@@ -381,9 +421,9 @@ impl<D: Devices> Controller<D> {
         }
     }
 
-    fn how_to_start(&self) -> String {
+    fn how_to_start(&self, at: usize) -> String {
         let keys = self.shortcut.keys;
-        match (self.push_to_talk, self.shortcut.works == Some(true)) {
+        match (self.push_to_talk, at == MAIN && self.shortcut.works == Some(true)) {
             (true, true) => format!("Hold {keys} to talk"),
             (true, false) => "Hold to talk".into(),
             (false, true) => format!("Click or press {keys}"),
@@ -402,20 +442,25 @@ impl<D: Devices> Controller<D> {
             return; // another region of the same language
         }
         self.voice = voice.clone();
-        self.notice = None;
+        self.notice = self.notice.take().filter(|n| n.at != MAIN);
+        // The other buttons have a language of their own
+        let listening = self.listening && self.at == MAIN;
         match voice {
             None => {
-                self.stop_listening();
+                if listening {
+                    self.stop_listening();
+                }
                 self.show_unsupported();
             }
             Some(voice) if self.devices.is_installed(voice.file) => {
-                if self.listening {
+                if listening {
                     self.devices.switch_speech(voice)
                 } else {
                     self.devices.prepare(voice)
                 }
             }
-            Some(_) => self.stop_listening(),
+            Some(_) if listening => self.stop_listening(),
+            Some(_) => {}
         }
     }
 
@@ -429,12 +474,20 @@ impl<D: Devices> Controller<D> {
     }
 
     fn label(&self) -> String {
-        let Some(voice) = &self.voice else { return self.language.label() };
-        self.target(voice).map_or(voice.label.clone(), |to| format!("{}→{}", voice.label, to.label))
+        self.label_of(MAIN)
     }
 
+    fn label_of(&self, at: usize) -> String {
+        match (self.pair(at), &self.voice) {
+            (Some(pair), _) => format!("{}→{}", pair.from.label, pair.to.label),
+            (None, Some(voice)) => voice.label.clone(),
+            (None, None) => self.language.label(),
+        }
+    }
+
+    /// The one that is spoken now, or that of the keyboard.
     pub fn language_name(&self) -> &str {
-        self.voice.as_ref().map_or(&self.language.name, |v| v.name)
+        self.voice_of(if self.listening { self.at } else { MAIN }).map_or(&self.language.name, |v| v.name)
     }
 
     // Listening ----------------------------------------------------------------------------------------------------
@@ -449,13 +502,29 @@ impl<D: Devices> Controller<D> {
         self.sound_comes = self.listening;
     }
 
-    /// The user began to hold the shortcut or the round button to talk.
-    pub fn hold(&mut self, with_keys: bool) {
+    fn refuse_in_meeting(&mut self, at: usize) {
+        let what = if self.is_importing() { "A recording is being imported" } else { "A meeting is being written" };
+        self.tell_at(at, View::new(Icon::Mic, &self.label_of(at), what, "Stop it first to dictate"), 4, None);
+    }
+
+    /// The user began to hold the shortcut to talk.
+    pub fn hold_keys(&mut self) {
+        self.hold(MAIN, true);
+    }
+
+    /// The user began to hold one of the round buttons to talk.
+    pub fn hold_button(&mut self, at: usize) {
+        self.hold(at, false);
+    }
+
+    fn hold(&mut self, at: usize, with_keys: bool) {
         if self.meeting.is_some() {
-            let what = if self.is_importing() { "A recording is being imported" } else { "A meeting is being written" };
-            return self.tell(View::new(Icon::Stop, "", what, "Stop it first to dictate"), 4, None);
+            return self.refuse_in_meeting(at);
         }
         self.holding_keys = with_keys;
+        if !self.listening {
+            self.at = at;
+        }
         self.pressed_unready = !self.is_ready();
         if self.listening || (self.pressed_unready && !with_keys) {
             return; // the user may be about to drag the button
@@ -480,28 +549,38 @@ impl<D: Devices> Controller<D> {
         self.stop_listening();
         if tapped && !dragged {
             let what = if self.holding_keys { self.shortcut.keys } else { "the button" };
-            let view = View::new(Icon::Mic, &self.label(), "Keep holding while you talk", format!("Let go of {what} to stop"));
-            self.tell(view, 4, None);
+            let view = View::new(Icon::Mic, &self.label_of(self.at), "Keep holding while you talk", format!("Let go of {what} to stop"));
+            self.tell_at(self.at, view, 4, None);
         } else if too_early && !dragged {
-            let view = View::new(Icon::Mic, &self.label(), "The microphone was still starting", "Speak when you see “Recording…”");
-            self.tell(view, 4, None);
+            let view = View::new(Icon::Mic, &self.label_of(self.at), "The microphone was still starting", "Speak when you see “Recording…”");
+            self.tell_at(self.at, view, 4, None);
         }
         self.holding_keys = false;
     }
 
-    /// A click on the round button, or a press of the shortcut, without push to talk. In a meeting, a click in any case.
+    /// A press of the shortcut, without push to talk. It stops whichever button listens.
     pub fn toggle(&mut self) {
+        self.click(if self.listening { self.at } else { MAIN });
+    }
+
+    /// A click on a round button, without push to talk. In a meeting, a click in any case.
+    pub fn click(&mut self, at: usize) {
         if self.meeting.is_some() {
-            self.stop_meeting()
-        } else if self.listening {
-            self.stop_listening()
-        } else {
-            self.try_listen()
+            return if at == MAIN { self.stop_meeting() } else { self.refuse_in_meeting(at) };
+        }
+        if self.listening {
+            self.stop_listening();
+            // Another button takes over, once the microphone is free
+            self.start_again = at != self.at;
+            self.at = at;
+        } else if !self.microphone_stopping {
+            self.at = at;
+            self.try_listen();
         }
     }
 
     fn is_ready(&self) -> bool {
-        self.voice.as_ref().is_some_and(|v| !self.downloads.contains_key(v.file) && self.devices.is_installed(v.file))
+        self.voice_of(self.at).is_some_and(|v| !self.downloads.contains_key(v.file) && self.devices.is_installed(v.file))
     }
 
     fn try_listen(&mut self) {
@@ -515,7 +594,7 @@ impl<D: Devices> Controller<D> {
 
     /// The voice, if it can be used. If not, downloads it or says what is wrong.
     fn installed_voice(&mut self) -> Option<Voice> {
-        let Some(voice) = self.voice.clone() else {
+        let Some(voice) = self.voice_of(self.at).cloned() else {
             self.show_unsupported();
             return None;
         };
@@ -537,7 +616,8 @@ impl<D: Devices> Controller<D> {
         self.unwritten.clear();
         self.listening = true;
         self.sound_comes = false;
-        self.devices.start_speech(voice);
+        let to = self.pair(self.at).map(|p| p.to.clone());
+        self.devices.start_speech(voice, to);
         if let Err(problem) = self.devices.start_microphone() {
             self.microphone_stopped(Some(problem));
         }
@@ -559,10 +639,10 @@ impl<D: Devices> Controller<D> {
         self.devices.stop_speech();
         if let Some(problem) = problem {
             eprintln!("microphone: {problem}");
-            let mut view = View::new(Icon::Alert, &self.label(), "Can't use the microphone", "Is it connected and allowed?");
+            let mut view = View::new(Icon::Alert, &self.label_of(self.at), "Can't use the microphone", "Is it connected and allowed?");
             view.problem = true;
             view.action = "Settings";
-            self.tell(view, 15, Some(Action::MicrophoneSettings));
+            self.tell_at(self.at, view, 15, Some(Action::MicrophoneSettings));
         } else if self.start_again {
             self.try_listen();
         }
@@ -571,19 +651,19 @@ impl<D: Devices> Controller<D> {
 
     pub fn heard(&mut self, heard: Heard) {
         match heard {
-            Heard::Said(voice, text) => {
+            Heard::Said(voice, to, text) => {
                 let said = if voice.spaced { format!("{text} ") } else { text.clone() };
                 if self.holding_keys {
                     self.unwritten += &said;
                 }
-                if let Some(to) = self.target(&voice).cloned() {
+                if let Some(to) = to {
                     self.devices.translate(text, &to);
-                    self.untyped.push_back(Spoken { said, to, typed: None });
+                    self.untyped.push_back(Spoken { from: voice, said, to, typed: None });
                 } else if self.untyped.is_empty() {
                     self.devices.type_text(said);
                 } else {
                     // Not before what was said earlier
-                    self.untyped.push_back(Spoken { typed: Some(said.clone()), said, to: voice });
+                    self.untyped.push_back(Spoken { typed: Some(said.clone()), said, from: voice.clone(), to: voice });
                 }
             }
             Heard::Hearing(words) => self.hearing = words,
@@ -602,7 +682,9 @@ impl<D: Devices> Controller<D> {
 
     /// The first text that waits for its translation has it now, or can't get one: then it is typed as it was said.
     pub fn translated(&mut self, result: Result<String, String>) {
-        let Some(spoken) = self.untyped.iter_mut().find(|s| s.typed.is_none()) else { return };
+        let Some(i) = self.untyped.iter().position(|s| s.typed.is_none()) else { return };
+        let at = self.button_of(&self.untyped[i]);
+        let spoken = &mut self.untyped[i];
         let space = if spoken.to.spaced { " " } else { "" };
         spoken.typed = Some(result.as_ref().map_or(spoken.said.clone(), |text| format!("{text}{space}")));
         while let Some(text) = self.untyped.front().and_then(|s| s.typed.clone()) {
@@ -611,9 +693,9 @@ impl<D: Devices> Controller<D> {
         }
         if let Err(why) = result {
             eprintln!("translation: {why}");
-            let mut view = View::new(Icon::Alert, &self.label(), "Typed without translation", why);
+            let mut view = View::new(Icon::Alert, &self.label_of(at), "Typed without translation", why);
             (view.problem, view.action) = (true, "Settings");
-            self.tell(view, 15, Some(Action::TranslationSettings));
+            self.tell_at(at, view, 15, Some(Action::TranslationSettings));
         }
     }
 
@@ -947,10 +1029,11 @@ impl<D: Devices> Controller<D> {
     pub fn downloaded(&mut self, voice: Voice, result: Result<(), Problem>) {
         let Err(problem) = result else {
             self.downloads.remove(voice.file);
-            if let Some(current) = self.voice.clone().filter(|v| v.file == voice.file) {
-                let view = View::new(Icon::Check, &current.label, format!("{} is ready", current.name), self.how_to_start());
+            let mut buttons = (0..=self.pairs.len()).filter_map(|at| Some((at, self.voice_of(at)?))).filter(|(_, v)| v.file == voice.file);
+            if let Some((at, current)) = buttons.next().map(|(at, v)| (at, v.clone())) {
+                let view = View::new(Icon::Check, &self.label_of(at), format!("{} is ready", current.name), self.how_to_start(at));
                 self.devices.prepare(current);
-                self.tell(view, 5, None);
+                self.tell_at(at, view, 5, None);
             }
             return self.start_awaited();
         };
@@ -1102,16 +1185,20 @@ impl<D: Devices> Controller<D> {
 
     // What the button shows ----------------------------------------------------------------------------------------
 
-    fn tell(&mut self, mut view: View, seconds: u64, action: Option<Action>) {
-        view.open = true;
-        self.notice = Some(Notice { view, until: self.now + Duration::from_secs(seconds), action });
+    fn tell(&mut self, view: View, seconds: u64, action: Option<Action>) {
+        self.tell_at(MAIN, view, seconds, action);
     }
 
-    /// The button in the pill was clicked.
-    pub fn act(&mut self) {
-        match self.shown().1 {
+    fn tell_at(&mut self, at: usize, mut view: View, seconds: u64, action: Option<Action>) {
+        view.open = true;
+        self.notice = Some(Notice { at, view, until: self.now + Duration::from_secs(seconds), action });
+    }
+
+    /// The button in the pill of a round button was clicked.
+    pub fn act(&mut self, at: usize) {
+        match self.shown(at).1 {
             Some(Action::Retry) => {
-                if let Some(voice) = self.voice.clone() {
+                if let Some(voice) = self.voice_of(at).cloned() {
                     self.download(voice);
                 }
             }
@@ -1140,17 +1227,25 @@ impl<D: Devices> Controller<D> {
         }
     }
 
-    pub fn view(&self) -> View {
-        self.shown().0
+    /// What each round button shows. The first one follows the keyboard, and the others are those of the pairs.
+    pub fn views(&self) -> Vec<View> {
+        (0..=self.pairs.len()).map(|at| self.shown(at).0).collect()
     }
 
-    fn shown(&self) -> (View, Option<Action>) {
-        let label = self.label();
+    /// Whether the sound of a meeting comes, or the user can speak.
+    pub fn is_live(&self) -> bool {
+        self.views().iter().any(|v| v.listening)
+    }
+
+    fn shown(&self, at: usize) -> (View, Option<Action>) {
+        let label = self.label_of(at);
+        let is_used = at == self.at;
         let held = self.held_since.is_some();
         // A held button has nothing to click to stop
         let recording = if held || !self.listening { Icon::Mic } else { Icon::Stop };
+        let notice = self.notice.as_ref().filter(|n| n.at == at);
 
-        if let Some(blocked) = self.devices.blocked() {
+        if let Some(blocked) = self.devices.blocked().filter(|_| is_used) {
             let (title, detail, action) = match blocked {
                 Blocked::Administrator => ("Can't type into this app", "It runs as administrator. Click another app.", None),
                 Blocked::Permission => ("Allow Say It Down to type", "Your text waits until you do", Some(Action::TypingSettings)),
@@ -1163,9 +1258,9 @@ impl<D: Devices> Controller<D> {
             }
         }
 
-        if let Some(meeting) = &self.meeting {
+        if let Some(meeting) = self.meeting.as_ref().filter(|_| at == MAIN) {
             let mut view = self.meeting_view(meeting);
-            let Some(notice) = self.notice.as_ref().filter(|_| !meeting.ending) else {
+            let Some(notice) = notice.filter(|_| !meeting.ending) else {
                 let action = (!view.action.is_empty()).then_some(Action::ShowMeeting);
                 return (view, action);
             };
@@ -1175,9 +1270,10 @@ impl<D: Devices> Controller<D> {
             return (view, notice.action.clone());
         }
 
-        if self.listening || (self.finishing && self.notice.is_none()) {
-            let name = self.language_name();
-            let to = self.voice.as_ref().and_then(|voice| self.target(voice));
+        if is_used && (self.listening || (self.finishing && notice.is_none())) {
+            let voice = self.voice_of(at);
+            let name = voice.map_or(self.language.name.as_str(), |v| v.name);
+            let to = self.pair(at).map(|p| &p.to);
             let (title, detail) = match (self.listening, held) {
                 (true, _) if !self.sound_comes => ("One moment…", "The microphone is starting".into()),
                 (true, _) if let Some(to) = to => ("Recording…", format!("Speak {name} to type {}", to.name)),
@@ -1187,16 +1283,16 @@ impl<D: Devices> Controller<D> {
             };
             let mut view = View::new(recording, &label, title, detail);
             // With the keys held, the first has all that was said
-            let untyped = if self.unwritten.is_empty() { self.untyped.iter().map(|s| s.said.as_str()).collect() } else { self.unwritten.clone() };
-            view.speech = untyped + &self.hearing;
+            let untyped = || self.untyped.iter().filter(|s| self.button_of(s) == at).map(|s| s.said.as_str()).collect();
+            view.speech = if self.unwritten.is_empty() { untyped() } else { self.unwritten.clone() } + &self.hearing;
             view.open = self.listening || !view.speech.is_empty();
             view.listening = self.is_recording();
-            view.right_to_left = self.voice.as_ref().is_some_and(|v| v.right_to_left);
+            view.right_to_left = voice.is_some_and(|v| v.right_to_left);
             view.purpose = "Stop dictation";
             return (view, None);
         }
 
-        if let Some(voice) = &self.awaited {
+        if let Some(voice) = self.awaited.as_ref().filter(|_| at == MAIN) {
             let (detail, progress) = self.awaited_progress(voice);
             let title = if let What::Import(_) = self.awaited_what { "Preparing the import" } else { "Preparing the meeting" };
             let mut view = View::new(Icon::Download, &voice.label, title, detail);
@@ -1204,11 +1300,11 @@ impl<D: Devices> Controller<D> {
             return (view, Some(Action::CancelMeeting));
         }
 
-        if let Some(notice) = &self.notice {
+        if let Some(notice) = notice {
             return (notice.view.clone(), notice.action.clone());
         }
 
-        if let Some(Newer::Installing { version, shown: true }) = &self.newer {
+        if let Some(Newer::Installing { version, shown: true }) = self.newer.as_ref().filter(|_| at == MAIN) {
             let (done, total) = self.newer_progress;
             let (detail, progress) = describe_download(done, total);
             let mut view = View::new(Icon::Download, &label, format!("Updating to {version}"), detail);
@@ -1216,24 +1312,25 @@ impl<D: Devices> Controller<D> {
             return (view, None);
         }
 
-        if let Some(spoken) = self.untyped.iter().find(|s| s.typed.is_none()) {
+        if let Some(spoken) = self.untyped.iter().find(|s| s.typed.is_none() && self.button_of(s) == at) {
             let mut view = View::new(Icon::Mic, &label, "Translating…", format!("Into {}", spoken.to.name));
             view.open = true;
             return (view, None);
         }
 
-        let Some(voice) = &self.voice else { return (self.unsupported(), None) };
+        let Some(voice) = self.voice_of(at) else { return (self.unsupported(), None) };
 
+        // The other buttons say it with their icon, so that they don't cover the screen
         if let Some(download) = self.downloads.get(voice.file) {
             if let Some((title, advice)) = &download.problem {
                 let mut view = View::new(Icon::Alert, &label, title, *advice);
-                (view.open, view.problem, view.purpose) = (true, true, "Retry download");
+                (view.open, view.problem, view.purpose) = (at == MAIN, true, "Retry download");
                 view.action = if download.can_retry { "Retry" } else { "" };
                 return (view, download.can_retry.then_some(Action::Retry));
             }
             let (detail, progress) = describe_download(download.done, download.total);
             let mut view = View::new(Icon::Download, &label, format!("{} isn't downloaded yet", voice.name), detail);
-            (view.open, view.purpose) = (true, "Downloading");
+            (view.open, view.purpose) = (at == MAIN, "Downloading");
             view.progress = Some(progress);
             return (view, None);
         }
@@ -1241,8 +1338,12 @@ impl<D: Devices> Controller<D> {
         if !self.devices.is_installed(voice.file) {
             return (View::new(Icon::Download, &label, format!("{} isn't downloaded yet", voice.name), "Click to download"), None);
         }
-        let title = self.target(voice).map_or(voice.name.into(), |to| format!("{}, typed in {}", voice.name, to.name));
-        (View::new(Icon::Mic, &label, title, self.how_to_start()), None)
+        let mut view = View::new(Icon::Mic, &label, voice.name, self.how_to_start(at));
+        if let Some(pair) = self.pair(at) {
+            view.title = format!("Speak {}, type {}", pair.from.name, pair.to.name);
+            view.purpose = "Dictate and translate";
+        }
+        (view, None)
     }
 }
 
@@ -1298,8 +1399,8 @@ mod tests {
         fn prepare(&mut self, voice: Voice) {
             self.note(format!("prepare {}", voice.code));
         }
-        fn start_speech(&mut self, voice: Voice) {
-            self.note(format!("start {}", voice.code));
+        fn start_speech(&mut self, voice: Voice, to: Option<Voice>) {
+            self.note(format!("start {}{}", voice.code, to.map_or(String::new(), |to| format!(" to {}", to.code))));
         }
         fn switch_speech(&mut self, voice: Voice) {
             self.note(format!("switch {}", voice.code));
@@ -1399,9 +1500,20 @@ mod tests {
         std::mem::take(&mut c.devices.log)
     }
 
+    /// What the button that follows the keyboard shows.
+    fn seen(c: &Controller<Fake>) -> View {
+        c.shown(MAIN).0
+    }
+
+    fn pair(from: &str, to: &str) -> Pair {
+        let voice = |tag| Language::new(tag, "").voice().unwrap();
+        Pair { from: voice(from), to: voice(to) }
+    }
+
+    /// Into the button that is used now.
     fn said(c: &mut Controller<Fake>, text: &str) {
-        let voice = c.voice.clone().unwrap();
-        c.heard(Heard::Said(voice, text.into()));
+        let (voice, to) = (c.voice_of(c.at).cloned().unwrap(), c.pair(c.at).map(|p| p.to.clone()));
+        c.heard(Heard::Said(voice, to, text.into()));
         c.heard(Heard::Hearing(String::new()));
     }
 
@@ -1409,64 +1521,98 @@ mod tests {
     fn push_to_talk_records_while_held() {
         for with_keys in [true, false] {
             let mut c = ready(true);
-            assert_eq!(c.view().detail, "Hold Ctrl+Alt+Space to talk");
-            c.hold(with_keys);
+            assert_eq!(seen(&c).detail, "Hold Ctrl+Alt+Space to talk");
+            c.hold(MAIN, with_keys);
             c.sound_came();
-            let view = c.view();
+            let view = seen(&c);
             assert!(view.listening && view.open);
             assert_eq!((view.title.as_str(), view.detail.as_str(), view.icon), ("Recording…", "Speak English, let go to stop", Icon::Mic));
             c.tick(at(3000), None);
             c.heard(Heard::Hearing("Hello".into()));
-            assert_eq!(c.view().speech, "Hello");
+            assert_eq!(seen(&c).speech, "Hello");
             c.let_go(false);
-            assert!(!c.view().listening);
+            assert!(!seen(&c).listening);
             c.microphone_stopped(None);
             said(&mut c, "Hello.");
             c.heard(Heard::Stopped);
             assert_eq!(log(&mut c), ["start en", "mic on", "mic off", "stop", "type 'Hello. '"]);
-            assert_eq!(c.view().title, "English");
+            assert_eq!(seen(&c).title, "English");
         }
     }
 
     #[test]
-    fn dictation_is_typed_in_another_language() {
+    fn a_pair_has_a_button_that_types_in_another_language() {
         let mut c = ready(true);
-        c.set_translate_to(persian().voice());
-        let view = c.view();
-        assert_eq!((view.title.as_str(), view.label.as_str()), ("English, typed in Persian", "EN→FA"));
-        c.hold(false);
+        c.set_pairs(vec![pair("en", "fa"), pair("en", "de")]);
+        let views = c.views();
+        assert_eq!(views.iter().map(|v| v.label.as_str()).collect::<Vec<_>>(), ["EN", "EN→FA", "EN→DE"]);
+        assert_eq!((views[1].title.as_str(), views[1].detail.as_str()), ("Speak English, type Persian", "Hold to talk"));
+        assert_eq!(views[0].detail, "Hold Ctrl+Alt+Space to talk", "the shortcut is for the first one");
+        c.hold_button(1);
         c.sound_came();
-        assert_eq!(c.view().detail, "Speak English to type Persian");
+        assert_eq!(c.views()[1].detail, "Speak English to type Persian");
+        assert_eq!(c.views().iter().map(|v| v.listening).collect::<Vec<_>>(), [false, true, false]);
         said(&mut c, "One.");
         c.heard(Heard::Hearing("Two".into()));
-        assert_eq!(c.view().speech, "One. Two", "what is not typed yet stays visible");
+        assert_eq!(c.views()[1].speech, "One. Two", "what is not typed yet stays visible");
         c.translated(Ok("یک.".into()));
-        assert_eq!(c.view().speech, "Two");
+        assert_eq!(c.views()[1].speech, "Two");
         c.tick(at(3000), None);
         c.let_go(false);
         c.microphone_stopped(None);
         said(&mut c, "Two.");
         c.heard(Heard::Stopped);
-        assert_eq!((c.view().title.as_str(), c.view().detail.as_str(), c.view().open), ("Translating…", "Into Persian", true));
+        let shown = &c.views()[1];
+        assert_eq!((shown.title.as_str(), shown.detail.as_str(), shown.open), ("Translating…", "Into Persian", true));
+        assert_eq!(seen(&c).title, "English");
         c.translated(Ok("دو.".into()));
-        assert_eq!(c.view().title, "English, typed in Persian");
+        assert_eq!(c.views()[1].title, "Speak English, type Persian");
         let all = log(&mut c);
-        assert_eq!(all[2..], ["translate 'One.' to fa", "type 'یک. '", "mic off", "stop", "translate 'Two.' to fa", "type 'دو. '"]);
+        let expected = ["start en to fa", "mic on", "translate 'One.' to fa", "type 'یک. '", "mic off", "stop", "translate 'Two.' to fa", "type 'دو. '"];
+        assert_eq!(all, expected);
     }
 
     #[test]
-    fn what_needs_no_translation_waits_for_what_was_said_before() {
+    fn a_pair_has_its_own_language_whatever_the_keyboard_is_set_to() {
+        let mut c = ready(false);
+        c.set_pairs(vec![pair("fa", "en")]);
+        c.tick(at(1100), None);
+        c.tick(at(1200), None);
+        assert_eq!(log(&mut c), ["download fa.tzf"], "at once, and once");
+        let shown = &c.views()[1];
+        assert_eq!((shown.icon, shown.open, shown.progress), (Icon::Download, false, Some(0.0)));
+        c.devices.installed.push("fa.tzf".into());
+        c.downloaded(persian().voice().unwrap(), Ok(()));
+        assert_eq!((c.views()[1].title.as_str(), seen(&c).title.as_str()), ("Persian is ready", "English"));
+        c.click(1);
+        c.sound_came();
+        assert_eq!(c.language_name(), "Persian");
+        c.tick(at(2000), Some(Language::new("de-DE", "German")));
+        c.tick(at(2100), Some(Language::new("cy-GB", "Welsh")));
+        assert!(c.is_recording(), "neither a missing model nor an unsupported language ends it");
+        assert_eq!(seen(&c).title, "Welsh isn't supported");
+        assert_eq!(log(&mut c), ["prepare fa", "start fa to en", "mic on"]);
+        c.toggle();
+        assert_eq!(log(&mut c), ["mic off"], "the shortcut stops it too");
+    }
+
+    #[test]
+    fn another_button_takes_over_and_the_order_is_kept() {
         let mut c = ready(false);
         c.devices.installed.push("fa.tzf".into());
-        c.set_translate_to(english().voice());
-        c.toggle();
-        said(&mut c, "Zero.");
-        c.tick(at(2000), Some(persian()));
+        c.set_pairs(vec![pair("fa", "en")]);
+        c.click(1);
         said(&mut c, "یک");
-        said(&mut c, "دو");
-        c.tick(at(3000), Some(english()));
+        c.click(MAIN);
+        assert_eq!(log(&mut c), ["start fa to en", "mic on", "translate 'یک' to en", "mic off"]);
+        c.microphone_stopped(None);
+        assert_eq!(log(&mut c), ["stop", "start en", "mic on"]);
+        // The last words of the first one come only now
+        c.heard(Heard::Said(persian().voice().unwrap(), english().voice(), "دو".into()));
+        c.heard(Heard::Stopped);
         said(&mut c, "Three.");
-        log(&mut c);
+        assert_eq!(seen(&c).speech, "Three. ", "not the words of the other button");
+        assert_eq!(log(&mut c), ["translate 'دو' to en"]);
         c.translated(Ok("One".into()));
         assert_eq!(log(&mut c), ["type 'One '"]);
         c.translated(Ok("Two".into()));
@@ -1476,14 +1622,52 @@ mod tests {
     }
 
     #[test]
+    fn a_pair_that_goes_away_stops_listening() {
+        let mut c = ready(false);
+        c.set_pairs(vec![pair("en", "fa"), pair("en", "de")]);
+        c.click(2);
+        c.set_pairs(vec![pair("en", "fa"), pair("en", "de")]);
+        assert_eq!(log(&mut c), ["start en to de", "mic on"], "nothing changed");
+        c.set_pairs(vec![pair("en", "fa")]);
+        assert_eq!(log(&mut c), ["mic off"]);
+        c.microphone_stopped(None);
+        c.heard(Heard::Said(english().voice().unwrap(), Language::new("de", "").voice(), "One.".into()));
+        c.heard(Heard::Stopped);
+        c.translated(Ok("Eins.".into()));
+        assert_eq!(log(&mut c), ["stop", "translate 'One.' to de", "type 'Eins. '"], "what was said is still typed");
+        assert_eq!(c.views().len(), 2);
+    }
+
+    #[test]
+    fn a_pair_does_not_disturb_a_meeting() {
+        for push_to_talk in [true, false] {
+            let mut c = ready(push_to_talk);
+            c.set_pairs(vec![pair("en", "fa")]);
+            c.start_meeting(None);
+            log(&mut c);
+            if push_to_talk {
+                c.hold_button(1);
+                c.let_go(false);
+            } else {
+                c.click(1);
+            }
+            assert_eq!((c.views()[1].title.as_str(), c.views()[1].listening), ("A meeting is being written", false));
+            assert!(seen(&c).title.starts_with("Writing"));
+            assert_eq!(log(&mut c), Vec::<String>::new());
+            c.click(MAIN);
+            assert_eq!(log(&mut c), ["meeting off"]);
+        }
+    }
+
+    #[test]
     fn without_a_translation_the_words_are_typed_as_they_were_said() {
         let mut c = ready(false);
         // Chinese has no spaces between sentences, but the English words do
-        c.set_translate_to(Language::new("zh", "").voice());
-        c.toggle();
+        c.set_pairs(vec![pair("en", "zh")]);
+        c.click(1);
         said(&mut c, "One.");
         said(&mut c, "Two.");
-        c.toggle();
+        c.click(1);
         c.microphone_stopped(None);
         c.heard(Heard::Stopped);
         log(&mut c);
@@ -1491,26 +1675,28 @@ mod tests {
         c.translated(Ok("二。".into()));
         c.translated(Ok("nobody waits for this".into()));
         assert_eq!(log(&mut c), ["type 'One. '", "type '二。'"]);
-        let view = c.view();
-        assert_eq!((view.title.as_str(), view.detail.as_str(), view.problem), ("Typed without translation", "example.org doesn't accept the key", true));
-        c.act();
+        let shown = &c.views()[1];
+        assert_eq!((shown.title.as_str(), shown.detail.as_str(), shown.problem), ("Typed without translation", "example.org doesn't accept the key", true));
+        c.act(MAIN);
+        assert_eq!(log(&mut c), Vec::<String>::new(), "the message is not there");
+        c.act(1);
         assert_eq!(log(&mut c), ["translation settings"]);
-        assert_eq!(c.view().title, "English, typed in Chinese");
+        assert_eq!(c.views()[1].title, "Speak English, type Chinese");
     }
 
     #[test]
     fn finished_sentences_stay_visible_while_the_keys_are_held() {
         let mut c = ready(true);
-        c.hold(true);
+        c.hold_keys();
         said(&mut c, "One.");
         c.heard(Heard::Hearing("Two".into()));
-        assert_eq!(c.view().speech, "One. Two");
+        assert_eq!(seen(&c).speech, "One. Two");
 
         let mut c = ready(true);
-        c.hold(false); // the mouse does not keep it from being typed
+        c.hold_button(MAIN); // the mouse does not keep it from being typed
         said(&mut c, "One.");
         c.heard(Heard::Hearing("Two".into()));
-        assert_eq!(c.view().speech, "Two");
+        assert_eq!(seen(&c).speech, "Two");
     }
 
     #[test]
@@ -1519,14 +1705,14 @@ mod tests {
             let mut c = ready(push_to_talk);
             for _ in 0..2 {
                 if push_to_talk {
-                    c.hold(true)
+                    c.hold_keys()
                 } else {
                     c.toggle()
                 }
-                let view = c.view();
+                let view = seen(&c);
                 assert_eq!((view.title.as_str(), view.open, view.listening), ("One moment…", true, false));
                 c.sound_came();
-                let view = c.view();
+                let view = seen(&c);
                 assert_eq!((view.title.as_str(), view.open, view.listening), ("Recording…", true, true));
                 if push_to_talk {
                     c.let_go(true)
@@ -1544,55 +1730,55 @@ mod tests {
     #[test]
     fn letting_go_before_sound_comes_is_explained() {
         let mut c = ready(true);
-        c.hold(true);
+        c.hold_keys();
         c.tick(at(1700), None);
         c.let_go(false);
-        assert_eq!(c.view().title, "The microphone was still starting");
+        assert_eq!(seen(&c).title, "The microphone was still starting");
     }
 
     #[test]
     fn a_tap_explains_holding_but_a_drag_does_not() {
         let mut c = ready(true);
-        c.hold(true);
+        c.hold_keys();
         c.tick(at(1100), None);
         c.let_go(false);
-        assert_eq!(c.view().title, "Keep holding while you talk");
-        assert_eq!(c.view().detail, "Let go of Ctrl+Alt+Space to stop");
+        assert_eq!(seen(&c).title, "Keep holding while you talk");
+        assert_eq!(seen(&c).detail, "Let go of Ctrl+Alt+Space to stop");
         c.tick(at(6000), None);
         c.microphone_stopped(None);
         c.heard(Heard::Stopped);
-        assert_eq!(c.view().title, "English");
+        assert_eq!(seen(&c).title, "English");
 
         let mut c = ready(true);
-        c.hold(false);
+        c.hold_button(MAIN);
         c.tick(at(1100), None);
         c.let_go(true);
-        assert_ne!(c.view().title, "Keep holding while you talk");
+        assert_ne!(seen(&c).title, "Keep holding while you talk");
     }
 
     #[test]
     fn holding_again_at_once_starts_as_soon_as_the_microphone_has_stopped() {
         let mut c = ready(true);
-        c.hold(true);
+        c.hold_keys();
         c.tick(at(3000), None);
         c.let_go(false);
-        c.hold(true);
+        c.hold_keys();
         assert!(!c.listening);
         c.microphone_stopped(None);
         assert!(c.listening);
         c.heard(Heard::Stopped); // of the first time
         c.sound_came();
-        assert!(c.view().listening);
+        assert!(seen(&c).listening);
         assert_eq!(log(&mut c), ["start en", "mic on", "mic off", "stop", "start en", "mic on"]);
     }
 
     #[test]
     fn without_push_to_talk_a_press_starts_and_the_next_stops() {
         let mut c = ready(false);
-        assert_eq!(c.view().detail, "Click or press Ctrl+Alt+Space");
+        assert_eq!(seen(&c).detail, "Click or press Ctrl+Alt+Space");
         c.toggle();
         c.sound_came();
-        assert_eq!((c.view().detail.as_str(), c.view().icon), ("Speak English", Icon::Stop));
+        assert_eq!((seen(&c).detail.as_str(), seen(&c).icon), ("Speak English", Icon::Stop));
         c.toggle();
         assert!(!c.listening);
         assert_eq!(log(&mut c), ["start en", "mic on", "mic off"]);
@@ -1606,28 +1792,28 @@ mod tests {
         assert!(!c.listening);
         c.microphone_stopped(None);
         c.heard(Heard::Stopped);
-        assert_eq!(c.view().detail, "Hold Ctrl+Alt+Space to talk");
+        assert_eq!(seen(&c).detail, "Hold Ctrl+Alt+Space to talk");
     }
 
     #[test]
     fn a_missing_model_is_downloaded_after_a_moment() {
         let mut c = ready(true);
         c.tick(at(2000), Some(persian()));
-        assert_eq!(c.view().title, "Persian isn't downloaded yet");
+        assert_eq!(seen(&c).title, "Persian isn't downloaded yet");
         assert!(log(&mut c).is_empty(), "the user may only be passing through");
         c.tick(at(3000), Some(persian()));
         assert_eq!(log(&mut c), ["download fa.tzf"]);
         c.download_progress("fa.tzf", 14_000_000, 38_000_000);
-        assert_eq!(c.view().detail, "Downloading, 14 of 38 MB");
-        assert_eq!(c.view().progress, Some(14.0 / 38.0));
-        c.hold(true);
+        assert_eq!(seen(&c).detail, "Downloading, 14 of 38 MB");
+        assert_eq!(seen(&c).progress, Some(14.0 / 38.0));
+        c.hold_keys();
         assert!(!c.listening);
         c.let_go(false);
 
         c.devices.installed.push("fa.tzf".into());
         let voice = persian().voice().unwrap();
         c.downloaded(voice, Ok(()));
-        assert_eq!(c.view().title, "Persian is ready");
+        assert_eq!(seen(&c).title, "Persian is ready");
         assert_eq!(log(&mut c), ["prepare fa"]);
     }
 
@@ -1638,21 +1824,21 @@ mod tests {
         c.tick(at(3000), None);
         let voice = persian().voice().unwrap();
         c.downloaded(voice.clone(), Err(Problem::Network("offline".into())));
-        let view = c.view();
+        let view = seen(&c);
         assert_eq!((view.title.as_str(), view.detail.as_str(), view.action), ("Couldn't download Persian", "Check your internet connection", "Retry"));
         log(&mut c);
-        c.hold(false);
+        c.hold_button(MAIN);
         c.let_go(true);
         assert!(log(&mut c).is_empty());
-        c.hold(false);
+        c.hold_button(MAIN);
         c.let_go(false);
         assert_eq!(log(&mut c), ["download fa.tzf"]);
         c.downloaded(voice.clone(), Err(Problem::Disk(std::io::Error::other("full"))));
-        assert_eq!(c.view().detail, "Check the free space on your disk");
-        c.act();
+        assert_eq!(seen(&c).detail, "Check the free space on your disk");
+        c.act(MAIN);
         assert_eq!(log(&mut c), ["download fa.tzf"]);
         c.downloaded(voice, Err(Problem::Unreadable("new".into())));
-        assert_eq!((c.view().title.as_str(), c.view().action), ("Persian needs a newer Say It Down", ""));
+        assert_eq!((seen(&c).title.as_str(), seen(&c).action), ("Persian needs a newer Say It Down", ""));
     }
 
     #[test]
@@ -1663,14 +1849,14 @@ mod tests {
         c.tick(at(2000), Some(persian()));
         assert!(c.listening);
         assert_eq!(log(&mut c), ["start en", "mic on", "switch fa"]);
-        assert!(c.view().right_to_left);
+        assert!(seen(&c).right_to_left);
 
         c.tick(at(3000), Some(Language::new("cy-GB", "Welsh")));
         assert!(!c.listening);
         c.microphone_stopped(None);
         c.heard(Heard::Stopped);
-        assert_eq!(c.view().title, "Welsh isn't supported");
-        assert_eq!(c.view().label, "CY");
+        assert_eq!(seen(&c).title, "Welsh isn't supported");
+        assert_eq!(seen(&c).label, "CY");
     }
 
     #[test]
@@ -1686,14 +1872,14 @@ mod tests {
     fn a_microphone_that_does_not_start_is_explained() {
         let mut c = ready(true);
         c.devices.no_microphone = true;
-        c.hold(true);
+        c.hold_keys();
         c.let_go(false);
         c.heard(Heard::Stopped);
-        let view = c.view();
+        let view = seen(&c);
         assert_eq!((view.title.as_str(), view.action, view.problem), ("Can't use the microphone", "Settings", true));
-        c.act();
+        c.act(MAIN);
         assert_eq!(log(&mut c), ["start en", "mic on", "stop", "microphone settings"]);
-        c.hold(true);
+        c.hold_keys();
         assert_eq!(log(&mut c), ["start en", "mic on", "stop"], "it can be tried again");
     }
 
@@ -1704,9 +1890,9 @@ mod tests {
         c.heard(Heard::Failed(english().voice().unwrap(), "damaged".into()));
         c.microphone_stopped(None);
         c.heard(Heard::Stopped);
-        assert_eq!(c.view().title, "English model is damaged");
+        assert_eq!(seen(&c).title, "English model is damaged");
         log(&mut c);
-        c.act();
+        c.act(MAIN);
         assert_eq!(log(&mut c), ["download en-ru-uk.tzf"]);
     }
 
@@ -1716,13 +1902,13 @@ mod tests {
         c.toggle();
         c.sound_came();
         c.devices.blocked = Some(Blocked::Administrator);
-        assert_eq!(c.view().title, "Can't type into this app");
-        assert!(c.view().listening);
+        assert_eq!(seen(&c).title, "Can't type into this app");
+        assert!(seen(&c).listening);
 
         let mut c = ready(false);
         c.devices.blocked = Some(Blocked::Permission);
-        assert_eq!((c.view().title.as_str(), c.view().action), ("Allow Say It Down to type", "Settings"));
-        c.act();
+        assert_eq!((seen(&c).title.as_str(), seen(&c).action), ("Allow Say It Down to type", "Settings"));
+        c.act(MAIN);
         assert_eq!(log(&mut c), ["typing settings"]);
     }
 
@@ -1731,28 +1917,28 @@ mod tests {
         for push_to_talk in [true, false] {
             let mut c = ready(push_to_talk);
             c.start_meeting(None);
-            let view = c.view();
+            let view = seen(&c);
             assert_eq!((view.title.as_str(), view.detail.as_str(), view.icon), ("Writing, 0:00", "Click to stop", Icon::Stop));
             assert!(view.open && view.listening && c.is_in_meeting());
             assert_eq!(view.action, "");
             c.meeting_goes_on(Progress::Began("Documents/one.txt".into(), vec![]));
-            assert_eq!(c.view().action, "Open");
-            c.act();
+            assert_eq!(seen(&c).action, "Open");
+            c.act(MAIN);
             assert_eq!(log(&mut c), ["meeting on en", "show Documents/one.txt"]);
             c.meeting_goes_on(Progress::Wrote(Line { time: "10:02:14".into(), name: "Me".into(), text: "Shall we start?".into() }));
             c.tick(at(3_726_000), None);
-            let view = c.view();
+            let view = seen(&c);
             assert_eq!((view.title.as_str(), view.detail.as_str(), view.open), ("Writing, 1:02:05", "Me: Shall we start?", false));
             c.toggle();
             c.toggle();
-            assert_eq!(c.view().title, "Finishing the meeting…");
+            assert_eq!(seen(&c).title, "Finishing the meeting…");
             c.meeting_goes_on(Progress::Ended(End::Saved("Documents/one.txt".into())));
-            let view = c.view();
+            let view = seen(&c);
             assert_eq!((view.title.as_str(), view.detail.as_str(), view.action), ("The meeting is saved", "one", "Open"));
-            c.act();
+            c.act(MAIN);
             assert_eq!(log(&mut c), ["meeting off", "show Documents/one.txt"]);
             assert!(!c.is_in_meeting());
-            assert_eq!(c.view().title, "English", "the message has done its work");
+            assert_eq!(seen(&c).title, "English", "the message has done its work");
         }
     }
 
@@ -1776,7 +1962,7 @@ mod tests {
         assert_eq!(c.meeting_status(), "Can't hear the microphone");
         c.start_meeting(None);
         c.meeting_goes_on(Progress::Ended(End::Broken("b.txt".into())));
-        assert_eq!((c.view().title.as_str(), c.view().problem, c.meeting_status().as_str()), ("The meeting stopped unexpectedly", true, ""));
+        assert_eq!((seen(&c).title.as_str(), seen(&c).problem, c.meeting_status().as_str()), ("The meeting stopped unexpectedly", true, ""));
         c.start_meeting(None);
         assert_eq!(log(&mut c), ["meeting off", "meeting on en"], "the next one is a new one");
     }
@@ -1786,34 +1972,34 @@ mod tests {
         let mut c = ready(true);
         c.devices.no_voice_prints = true;
         c.import("a.mp3".into());
-        assert_eq!(c.view().title, "Preparing the import");
+        assert_eq!(seen(&c).title, "Preparing the import");
         c.devices.no_voice_prints = false;
         c.voice_prints_downloaded(Ok(()));
         assert_eq!(log(&mut c), ["download voice prints", "import en a.mp3"]);
-        assert_eq!((c.meeting_status().as_str(), c.view().listening), ("Importing, 0:00", false));
+        assert_eq!((c.meeting_status().as_str(), seen(&c).listening), ("Importing, 0:00", false));
         c.meeting_goes_on(Progress::Began("a.txt".into(), vec![]));
         c.meeting_goes_on(Progress::Read(75.0, Some(3000.0)));
-        assert_eq!((c.meeting_status().as_str(), c.view().progress), ("Importing, 1:15 of 50:00", Some(0.025)));
-        c.hold(true);
-        assert_eq!(c.view().title, "A recording is being imported");
+        assert_eq!((c.meeting_status().as_str(), seen(&c).progress), ("Importing, 1:15 of 50:00", Some(0.025)));
+        c.hold_keys();
+        assert_eq!(seen(&c).title, "A recording is being imported");
         c.meeting_goes_on(Progress::Read(3000.04, Some(3000.0)));
         assert_eq!(c.meeting_status(), "Importing, 50:00 of 50:00");
         c.meeting_goes_on(Progress::Ended(End::Saved("a.txt".into())));
-        assert_eq!((c.view().title.as_str(), c.view().detail.as_str()), ("The recording is imported", "a"));
+        assert_eq!((seen(&c).title.as_str(), seen(&c).detail.as_str()), ("The recording is imported", "a"));
 
         c.import("a.mp3".into());
         c.meeting_goes_on(Progress::Read(75.0, None));
         c.translation_goes_on(true);
         c.meeting_goes_on(Progress::Ended(End::Saved("a.txt".into())));
-        assert_eq!((c.view().title.as_str(), c.view().detail.as_str()), ("The recording is imported", "The translation is still going on"));
+        assert_eq!((seen(&c).title.as_str(), seen(&c).detail.as_str()), ("The recording is imported", "The translation is still going on"));
         c.translation_ended("b.txt".into(), false);
-        assert_eq!((c.view().title.as_str(), c.view().detail.as_str(), c.view().action), ("The translation is complete", "b", "Open"));
-        c.act();
+        assert_eq!((seen(&c).title.as_str(), seen(&c).detail.as_str(), seen(&c).action), ("The translation is complete", "b", "Open"));
+        c.act(MAIN);
         assert_eq!(log(&mut c).last().unwrap(), "show b.txt");
         c.translation_ended("c.txt".into(), false);
-        assert_ne!(c.view().detail, "c", "nobody has waited for it");
+        assert_ne!(seen(&c).detail, "c", "nobody has waited for it");
         c.translation_ended("c.txt".into(), true);
-        assert_eq!(c.view().detail, "c");
+        assert_eq!(seen(&c).detail, "c");
         c.translation_goes_on(false);
 
         for (end, title) in [
@@ -1824,11 +2010,11 @@ mod tests {
         ] {
             c.import("a.mp3".into());
             c.stop_meeting();
-            assert_eq!(c.view().title, "Stopping the import…");
+            assert_eq!(seen(&c).title, "Stopping the import…");
             c.meeting_goes_on(Progress::Ended(end));
-            assert_eq!(c.view().title, title);
+            assert_eq!(seen(&c).title, title);
         }
-        assert_eq!(c.view().detail, "Is it in English? If not, choose its language first.");
+        assert_eq!(seen(&c).detail, "Is it in English? If not, choose its language first.");
         log(&mut c);
         c.start_meeting(None);
         assert_eq!((log(&mut c), c.meeting_status().as_str()), (vec!["meeting on en".to_string()], "Writing, 0:00"), "the next one is a meeting");
@@ -1838,9 +2024,9 @@ mod tests {
     fn says_that_a_meeting_was_cut_off() {
         let mut c = ready(true);
         c.meeting_recovered("Documents/one.txt".into());
-        assert_eq!((c.view().title.as_str(), c.view().detail.as_str()), ("Your last meeting was cut off", "Its text is saved: one"));
+        assert_eq!((seen(&c).title.as_str(), seen(&c).detail.as_str()), ("Your last meeting was cut off", "Its text is saved: one"));
         c.meeting_renamed(Path::new("Documents/one.txt"), Path::new("Documents/two.txt"));
-        c.act();
+        c.act(MAIN);
         assert_eq!(log(&mut c), ["show Documents/two.txt"]);
     }
 
@@ -1850,7 +2036,7 @@ mod tests {
         c.devices.installed.push("fa.tzf".into());
         c.set_meeting_language(Some(Language::new("fa", "")));
         c.start_meeting(None);
-        assert_eq!((log(&mut c), c.view().label.as_str()), (vec!["meeting on fa".to_string()], "FA"));
+        assert_eq!((log(&mut c), seen(&c).label.as_str()), (vec!["meeting on fa".to_string()], "FA"));
         c.toggle();
         c.meeting_goes_on(Progress::Ended(End::Silent));
         assert_eq!(c.language_name(), "English", "the keyboard's goes on for dictation");
@@ -1870,12 +2056,12 @@ mod tests {
         c.start_meeting(None);
         assert_eq!(log(&mut c), ["download fa.tzf", "download voice prints"]);
         c.download_progress("fa.tzf", 10_000_000, 38_000_000);
-        let view = c.view();
+        let view = seen(&c);
         assert_eq!((view.title.as_str(), view.detail.as_str(), view.action), ("Preparing the meeting", "Downloading, 10 of 65 MB", "Cancel"));
         c.devices.installed.push("fa.tzf".into());
         c.downloaded(persian().voice().unwrap(), Ok(()));
         assert!(!c.is_in_meeting());
-        assert_eq!(c.view().detail, "Downloading, 38 of 65 MB", "what is there still counts");
+        assert_eq!(seen(&c).detail, "Downloading, 38 of 65 MB", "what is there still counts");
         c.devices.no_voice_prints = false;
         c.voice_prints_downloaded(Ok(()));
         assert!(c.is_in_meeting());
@@ -1887,8 +2073,8 @@ mod tests {
         let mut c = ready(true);
         c.devices.no_voice_prints = true;
         c.start_meeting(None);
-        c.act();
-        assert_eq!(c.view().title, "English");
+        c.act(MAIN);
+        assert_eq!(seen(&c).title, "English");
         c.voice_prints_downloaded(Ok(()));
         assert!(!c.is_in_meeting());
     }
@@ -1900,7 +2086,7 @@ mod tests {
         c.set_meeting_language(Some(persian()));
         c.start_meeting(None);
         c.meeting_goes_on(Progress::Ended(End::Damaged("bad".into())));
-        assert_eq!((c.view().title.as_str(), c.view().detail.as_str()), ("Persian model is damaged", "Start the meeting again to download it"));
+        assert_eq!((seen(&c).title.as_str(), seen(&c).detail.as_str()), ("Persian model is damaged", "Start the meeting again to download it"));
         c.devices.installed.retain(|file| file != "fa.tzf");
         log(&mut c);
         c.start_meeting(None);
@@ -1914,13 +2100,13 @@ mod tests {
         c.start_meeting(None);
         c.voice_prints_downloaded(Err(Problem::Network("offline".into())));
         assert!(c.is_in_meeting());
-        assert_eq!(c.view().title, "Can't tell voices apart this time");
+        assert_eq!(seen(&c).title, "Can't tell voices apart this time");
 
         let mut c = ready(true);
         c.set_meeting_language(Some(persian()));
         c.start_meeting(None);
         c.downloaded(persian().voice().unwrap(), Err(Problem::Network("offline".into())));
-        assert_eq!((c.view().title.as_str(), c.is_in_meeting()), ("Couldn't download Persian", false));
+        assert_eq!((seen(&c).title.as_str(), c.is_in_meeting()), ("Couldn't download Persian", false));
         log(&mut c);
         c.start_meeting(None);
         assert_eq!(log(&mut c), ["download fa.tzf"], "it is tried again");
@@ -1929,15 +2115,15 @@ mod tests {
     #[test]
     fn the_shortcut_does_not_dictate_in_a_meeting() {
         let mut c = ready(true);
-        c.hold(true); // even if it was dictating
+        c.hold_keys(); // even if it was dictating
         c.start_meeting(None);
         c.let_go(false);
         c.microphone_stopped(None);
         c.heard(Heard::Stopped);
         assert_eq!(log(&mut c), ["start en", "mic on", "mic off", "meeting on en", "stop"]);
-        c.hold(true);
+        c.hold_keys();
         c.let_go(false);
-        let view = c.view();
+        let view = seen(&c);
         assert_eq!((view.title.as_str(), view.icon, view.listening), ("A meeting is being written", Icon::Stop, true));
         assert!(log(&mut c).is_empty());
     }
@@ -1948,7 +2134,7 @@ mod tests {
         c.devices.installed.push("fa.tzf".into());
         c.start_meeting(None);
         c.tick(at(2000), Some(persian()));
-        assert_eq!(c.view().label, "EN");
+        assert_eq!(seen(&c).label, "EN");
         assert_eq!(log(&mut c), ["meeting on en", "prepare fa"]);
     }
 
@@ -1957,15 +2143,15 @@ mod tests {
         let mut c = ready(true);
         c.start_meeting(None);
         c.tick(at(20_000), None);
-        assert!(!c.view().open);
+        assert!(!seen(&c).open);
         c.meeting_goes_on(Progress::Hears(Side::Others, false));
-        assert_eq!((c.view().detail.as_str(), c.view().open), ("Can't hear the speakers", true));
+        assert_eq!((seen(&c).detail.as_str(), seen(&c).open), ("Can't hear the speakers", true));
         c.meeting_goes_on(Progress::Hears(Side::Me, false));
-        assert_eq!(c.view().detail, "Can't hear the microphone or the speakers");
+        assert_eq!(seen(&c).detail, "Can't hear the microphone or the speakers");
         c.meeting_goes_on(Progress::Hears(Side::Me, true));
         c.meeting_goes_on(Progress::Hears(Side::Others, true));
         c.meeting_goes_on(Progress::Saves(false));
-        assert_eq!(c.view().detail, "Can't save it now. Is your disk full?");
+        assert_eq!(seen(&c).detail, "Can't save it now. Is your disk full?");
         assert!(c.is_in_meeting());
     }
 
@@ -1981,13 +2167,13 @@ mod tests {
         let mut c = ready(true);
         c.start_meeting(None);
         c.meeting_goes_on(Progress::Ended(End::Damaged("damaged".into())));
-        assert_eq!(c.view().title, "English model is damaged");
+        assert_eq!(seen(&c).title, "English model is damaged");
         assert_eq!(log(&mut c), ["meeting on en", "meeting off"]);
 
         let mut c = ready(true);
         c.start_meeting(None);
         c.meeting_goes_on(Progress::Ended(End::Disk("full".into())));
-        assert_eq!((c.view().title.as_str(), c.view().problem), ("Couldn't save the meeting", true));
+        assert_eq!((seen(&c).title.as_str(), seen(&c).problem), ("Couldn't save the meeting", true));
     }
 
     #[test]
@@ -1997,16 +2183,16 @@ mod tests {
         c.tick(at(150), None);
         c.tick(at(300), None);
         c.updates_checked(false, Ok(Updated::default()), Ok(None));
-        assert_eq!(c.view().title, "English", "silent when nothing changed");
+        assert_eq!(seen(&c).title, "English", "silent when nothing changed");
         c.updates_checked(false, Err(offline()), Err(offline()));
-        assert_eq!(c.view().title, "English", "silent when offline");
+        assert_eq!(seen(&c).title, "English", "silent when offline");
         c.tick(at(24 * 3600 * 1000 + 200), None);
         assert_eq!(log(&mut c), ["prepare en", "updates false", "updates false"]);
 
         c.check_updates();
-        assert_eq!(c.view().title, "Checking for updates…");
+        assert_eq!(seen(&c).title, "Checking for updates…");
         c.updates_checked(true, Ok(Updated { files: vec!["en-ru-uk.tzf".into()], needs_newer_app: false }), Ok(None));
-        assert_eq!(c.view().title, "Speech models updated");
+        assert_eq!(seen(&c).title, "Speech models updated");
         assert_eq!(log(&mut c), ["updates true", "refresh en-ru-uk.tzf", "prepare en"]);
     }
 
@@ -2022,13 +2208,13 @@ mod tests {
     fn says_what_a_check_found() {
         let mut c = ready(true);
         c.updates_checked(true, Ok(Updated::default()), Ok(None));
-        assert_eq!(c.view().title, "Everything is up to date");
+        assert_eq!(seen(&c).title, "Everything is up to date");
         c.updates_checked(true, Ok(Updated::default()), Err(offline()));
-        assert_eq!((c.view().title.as_str(), c.view().problem), ("Couldn't check for updates", true));
+        assert_eq!((seen(&c).title.as_str(), seen(&c).problem), ("Couldn't check for updates", true));
         c.updates_checked(true, Ok(Updated { files: vec![], needs_newer_app: true }), Ok(None));
-        assert_eq!(c.view().title, "A newer model is available");
+        assert_eq!(seen(&c).title, "A newer model is available");
         c.updates_checked(true, Ok(Updated { files: vec![], needs_newer_app: true }), Ok(Some("0.3.0".into())));
-        assert_eq!(c.view().title, "Say It Down 0.3.0 is available");
+        assert_eq!(seen(&c).title, "Say It Down 0.3.0 is available");
     }
 
     #[test]
@@ -2037,23 +2223,23 @@ mod tests {
         c.devices.updates_silently = true;
         newer(&mut c, false);
         assert_eq!(log(&mut c), ["install update"]);
-        assert_eq!(c.view().title, "English", "silent while it installs");
-        c.hold(true);
+        assert_eq!(seen(&c).title, "English", "silent while it installs");
+        c.hold_keys();
         c.app_installed(Ok(()));
         c.tick(at(2000), None);
-        assert_eq!(c.view().title, "One moment…", "not while the user talks");
+        assert_eq!(seen(&c).title, "One moment…", "not while the user talks");
         c.let_go(false);
         c.microphone_stopped(None);
         c.heard(Heard::Stopped);
         c.tick(at(20_000), None);
-        assert_eq!((c.view().title.as_str(), c.view().action), ("Say It Down 0.3.0 is ready", "Restart"));
+        assert_eq!((seen(&c).title.as_str(), seen(&c).action), ("Say It Down 0.3.0 is ready", "Restart"));
         log(&mut c);
-        c.act();
+        c.act(MAIN);
         assert_eq!(log(&mut c), ["restart"]);
         c.tick(at(60_000), None);
-        assert_eq!(c.view().title, "English", "once is enough");
+        assert_eq!(seen(&c).title, "English", "once is enough");
         c.updates_checked(true, Ok(Updated::default()), Ok(None));
-        assert_eq!(c.view().action, "Restart", "but also when asked");
+        assert_eq!(seen(&c).action, "Restart", "but also when asked");
     }
 
     #[test]
@@ -2061,18 +2247,18 @@ mod tests {
         let mut c = ready(true);
         newer(&mut c, false);
         c.tick(at(2000), None);
-        assert_eq!((c.view().title.as_str(), c.view().action), ("Say It Down 0.3.0 is available", "Update"));
+        assert_eq!((seen(&c).title.as_str(), seen(&c).action), ("Say It Down 0.3.0 is available", "Update"));
         assert_eq!(log(&mut c), Vec::<String>::new());
-        c.act();
+        c.act(MAIN);
         assert_eq!(log(&mut c), ["install update"]);
         c.download_progress(APP, 5_000_000, 20_000_000);
-        let view = c.view();
+        let view = seen(&c);
         assert_eq!((view.title.as_str(), view.detail.as_str(), view.progress), ("Updating to 0.3.0", "Downloading, 5 of 20 MB", Some(0.25)));
         newer(&mut c, false);
         assert_eq!(log(&mut c), Vec::<String>::new(), "not twice");
         c.app_installed(Ok(()));
         c.tick(at(3000), None);
-        assert_eq!(c.view().action, "Restart");
+        assert_eq!(seen(&c).action, "Restart");
     }
 
     #[test]
@@ -2081,13 +2267,13 @@ mod tests {
         c.tick(at(1000), None);
         newer(&mut c, false);
         c.tick(at(2000), None);
-        assert_eq!(c.view().title, "English isn't downloaded yet");
+        assert_eq!(seen(&c).title, "English isn't downloaded yet");
         c.devices.installed.push("en-ru-uk.tzf".into());
         c.downloaded(c.voice.clone().unwrap(), Ok(()));
         c.tick(at(3000), None);
-        assert_eq!(c.view().title, "English is ready");
+        assert_eq!(seen(&c).title, "English is ready");
         c.tick(at(8000), None);
-        assert_eq!(c.view().title, "Say It Down 0.3.0 is available");
+        assert_eq!(seen(&c).title, "Say It Down 0.3.0 is available");
     }
 
     #[test]
@@ -2100,7 +2286,7 @@ mod tests {
         c.check_updates();
         newer(&mut c, true);
         assert_eq!(log(&mut c), ["updates true"], "asks before it installs");
-        assert_eq!(c.view().action, "Update");
+        assert_eq!(seen(&c).action, "Update");
     }
 
     #[test]
@@ -2111,11 +2297,11 @@ mod tests {
         c.start_meeting(None);
         c.app_installed(Ok(()));
         c.tick(at(20_000), None);
-        assert!(c.view().title.starts_with("Writing"), "{}", c.view().title);
+        assert!(seen(&c).title.starts_with("Writing"), "{}", seen(&c).title);
         c.updates_checked(true, Ok(Updated::default()), Ok(None));
-        assert_eq!((c.view().title.as_str(), c.view().action), ("Say It Down 0.3.0 is ready", ""));
+        assert_eq!((seen(&c).title.as_str(), seen(&c).action), ("Say It Down 0.3.0 is ready", ""));
         log(&mut c);
-        c.act();
+        c.act(MAIN);
         assert_eq!(log(&mut c), Vec::<String>::new());
     }
 
@@ -2125,16 +2311,16 @@ mod tests {
         c.devices.updates_silently = true;
         newer(&mut c, false);
         c.app_installed(Err(offline()));
-        assert_eq!(c.view().title, "English", "silent: the next check tries again");
+        assert_eq!(seen(&c).title, "English", "silent: the next check tries again");
         newer(&mut c, true);
         c.app_installed(Err(offline()));
-        assert_eq!((c.view().title.as_str(), c.view().action), ("Couldn't update Say It Down", "Retry"));
+        assert_eq!((seen(&c).title.as_str(), seen(&c).action), ("Couldn't update Say It Down", "Retry"));
         log(&mut c);
-        c.act();
+        c.act(MAIN);
         assert_eq!(log(&mut c), ["install update"]);
         c.app_installed(Err(Problem::Disk(std::io::Error::other("read-only"))));
-        assert_eq!(c.view().action, "Download");
-        c.act();
+        assert_eq!(seen(&c).action, "Download");
+        c.act(MAIN);
         assert_eq!(log(&mut c), ["downloads"]);
     }
 
@@ -2142,8 +2328,8 @@ mod tests {
     fn says_when_the_shortcut_does_not_work() {
         let mut c = ready(true);
         c.shortcut_works(false);
-        assert_eq!(c.view().title, "Can't use Ctrl+Alt+Space");
+        assert_eq!(seen(&c).title, "Can't use Ctrl+Alt+Space");
         c.tick(at(20_000), None);
-        assert_eq!(c.view().detail, "Hold to talk");
+        assert_eq!(seen(&c).detail, "Hold to talk");
     }
 }

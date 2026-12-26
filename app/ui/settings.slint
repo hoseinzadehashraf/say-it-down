@@ -10,6 +10,9 @@ component Section inherits Text {
     font-weight: 600;
 }
 
+// A button that types in another language. Both are places in `languages`
+export struct PairRow { from: int, to: int }
+
 export component SettingsWindow inherits Window {
     in-out property <bool> push-to-talk;
     in-out property <bool> start-at-login;
@@ -19,14 +22,17 @@ export component SettingsWindow inherits Window {
     in property <bool> has-meetings;
     callback push-to-talk-changed(bool);
     callback start-at-login-changed(bool);
-    in-out property <bool> translating;     // what is dictated
-    in property <[string]> translate-languages: ["English"];
-    in property <int> translate-language;
-    in property <string> service;           // whom the words are sent to
-    in-out property <bool> setting-up;      // the service, in place of the settings
-    pure callback find-translate-language(string) -> [int];
-    callback translate-toggled(bool);
-    callback translate-language-changed(int);
+    in property <[PairRow]> pairs;
+    in property <[string]> languages: ["English"];
+    in-out property <int> from;             // of the next pair, or -1
+    in-out property <int> to;
+    in property <string> service;           // whom the words are sent to, or nobody
+    in-out property <bool> showing-pairs;   // in place of the settings
+    in-out property <bool> setting-up;      // the service, in place of either
+    pure callback find-language(string) -> [int];
+    pure callback pair-problem([PairRow], int, int) -> string;
+    callback add-pair-clicked(int, int);
+    callback remove-pair-clicked(int);
     callback set-up-clicked();
     in property <bool> can-update;          // this app can be replaced by a newer one
     in property <bool> updates-silently;    // and that needs no question
@@ -44,6 +50,7 @@ export component SettingsWindow inherits Window {
     in-out property <bool> showing-people;  // in place of the settings
     property <string> forgetting;           // asks about this one
     property <bool> forgetting-all;
+    property <string> problem: root.pair-problem(root.pairs, root.from, root.to);
     property <string> count: root.people.length == 1 ? "1 person" : root.people.length + " people";
 
     changed people => {
@@ -57,11 +64,12 @@ export component SettingsWindow inherits Window {
     background: Theme.page;
     default-font-size: 14px;
     width: 480px;
-    // Some systems have few settings, and the form for the service needs more room
-    height: root.setting-up ? max(content.preferred-height, 540px) : content.preferred-height;
+    // Some systems have few settings, and these pages need more room
+    height: root.setting-up || root.showing-pairs ? max(content.preferred-height, 540px) : content.preferred-height;
     forward-focus: keys;
     // What had the focus may be gone
     changed showing-people => { root.forgetting = ""; keys.focus(); }
+    changed showing-pairs => { keys.focus(); }
     changed setting-up => { if (!root.setting-up) { keys.focus(); } }
     changed forgetting => { keys.focus(); }
     changed forgetting-all => { keys.focus(); }
@@ -69,13 +77,13 @@ export component SettingsWindow inherits Window {
     keys := FocusScope {
         capture-key-pressed(e) => {
             if (e.text == Key.Escape) {
-                if (root.setting-up) { root.setting-up = false; } else if (root.forgetting-all) { root.forgetting-all = false; } else if (root.forgetting != "") { root.forgetting = ""; } else if (root.showing-people) { root.showing-people = false; } else { root.closed(); }
+                if (root.setting-up) { root.setting-up = false; } else if (root.showing-pairs) { root.showing-pairs = false; } else if (root.forgetting-all) { root.forgetting-all = false; } else if (root.forgetting != "") { root.forgetting = ""; } else if (root.showing-people) { root.showing-people = false; } else { root.closed(); }
                 return accept;
             }
             return reject;
         }
         content := VerticalLayout {
-            visible: !root.showing-people && !root.setting-up;
+            visible: !root.showing-people && !root.showing-pairs && !root.setting-up;
             padding: 16px;
             spacing: 6px;
             height: self.preferred-height;
@@ -89,25 +97,12 @@ export component SettingsWindow inherits Window {
                     on <=> root.push-to-talk;
                     toggled(on) => { root.push-to-talk-changed(on); }
                 }
-                SwitchRow {
-                    name: "Translate what I say";
-                    explanation: self.on ? "Types it in another language. Your words are sent to " + root.service + "."
-                        : "Off: types what you say, in the language that you speak.";
-                    on <=> root.translating;
-                    toggled(on) => { root.translate-toggled(on); }
-                }
-                if root.translating: ButtonRow {
-                    name: "Type in";
-                    LanguageField {
-                        width: 200px;
-                        height: 36px;
-                        name: "Type in";
-                        languages: root.translate-languages;
-                        current: root.translate-language;
-                        find(query) => { return root.find-translate-language(query); }
-                        chosen(index) => { root.translate-language-changed(index); }
-                    }
-                    ActionButton { text: "Set up"; clicked => { root.set-up-clicked(); } }
+                ButtonRow {
+                    name: "Type in another language";
+                    explanation: root.pairs.length == 0 ? "Adds a round button for it: speak Persian and type English, for one."
+                        : root.service == "" ? "Its buttons need a service that translates."
+                        : (root.pairs.length == 1 ? "One more round button. " : root.pairs.length + " more round buttons. ") + "What you say into " + (root.pairs.length == 1 ? "it" : "them") + " is sent to " + root.service + ".";
+                    ActionButton { text: root.pairs.length == 0 ? "Add" : "Change"; clicked => { root.showing-pairs = true; } }
                 }
             }
 
@@ -189,7 +184,7 @@ export component SettingsWindow inherits Window {
                 alignment: start;
                 HorizontalLayout {
                     alignment: start;
-                    ActionButton { text: "Settings"; icon: Icons.back; clicked => { root.setting-up = false; } }
+                    ActionButton { text: root.showing-pairs ? "Languages" : "Settings"; icon: Icons.back; clicked => { root.setting-up = false; } }
                 }
                 Heading { text: "Translation"; }
                 Note { font-size: 13px; text: "A service of your choice translates what you say: OpenAI, or any other that works the same way, also on your own computer. Your words are sent to it, without the sound. It may cost money." + (root.has-meetings ? " Meetings use the same one." : ""); }
@@ -197,7 +192,89 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        if root.showing-people && !root.setting-up: VerticalLayout {
+        if root.showing-pairs && !root.setting-up: VerticalLayout {
+            width: root.width;
+            height: root.height;
+            padding: 16px;
+            spacing: 12px;
+            HorizontalLayout {
+                alignment: start;
+                ActionButton { text: "Settings"; icon: Icons.back; clicked => { root.showing-pairs = false; } }
+            }
+            Heading { text: "Type in another language"; }
+            Note { font-size: 13px; text: "Each pair gets a round button of its own, above the first one. It works whatever your keyboard is set to."; }
+            Card {
+                inset: 16px;
+                VerticalLayout {
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            Text { text: "I speak"; color: Theme.text; font-size: 13px; }
+                            LanguageField {
+                                height: 36px;
+                                name: "I speak";
+                                languages: root.languages;
+                                current: root.from;
+                                find(query) => { return root.find-language(query); }
+                                chosen(place) => { root.from = place; }
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            Text { text: "Type in"; color: Theme.text; font-size: 13px; }
+                            LanguageField {
+                                height: 36px;
+                                name: "Type in";
+                                languages: root.languages;
+                                current: root.to;
+                                find(query) => { return root.find-language(query); }
+                                chosen(place) => { root.to = place; }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: end;
+                            ActionButton {
+                                text: "Add";
+                                kind: Kind.main;
+                                enabled: root.from >= 0 && root.to >= 0 && root.problem == "";
+                                clicked => {
+                                    root.add-pair-clicked(root.from, root.to);
+                                    root.to = -1;
+                                }
+                            }
+                        }
+                    }
+                    if root.problem != "": Note { text: root.problem; }
+                }
+            }
+            if root.pairs.length > 0: Card {
+                vertical-stretch: 1000; // before the empty space below
+                max-height: root.pairs.length * 60px + 8px;
+                ScrollView {
+                    VerticalLayout {
+                        alignment: start;
+                        for pair[i] in root.pairs: ButtonRow {
+                            name: root.languages[pair.from] + " → " + root.languages[pair.to];
+                            ActionButton { text: "Remove"; clicked => { root.remove-pair-clicked(i); } }
+                        }
+                    }
+                }
+            }
+            Card {
+                ButtonRow {
+                    name: root.service == "" ? "No service yet" : "Translated by " + root.service;
+                    explanation: root.service == "" ? "The buttons appear once a service that translates is set up." : "What you say into these buttons is sent to it, without the sound.";
+                    ActionButton { text: root.service == "" ? "Set up" : "Change"; clicked => { root.set-up-clicked(); } }
+                }
+            }
+            Rectangle { vertical-stretch: 1; }
+        }
+
+        if root.showing-people && !root.showing-pairs && !root.setting-up: VerticalLayout {
             width: root.width;
             height: root.height;
             padding: 16px;

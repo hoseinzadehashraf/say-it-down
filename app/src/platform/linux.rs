@@ -581,17 +581,18 @@ fn id_of(window: &winit::window::Window) -> Option<u32> {
     }
 }
 
-/// Only this part of the window, in its own pixels, takes the mouse. The rest is the user's.
-pub fn set_hit_area(window: &winit::window::Window, area: Area) {
+/// Only these parts of the window, in its own pixels, take the mouse. The rest is the user's.
+pub fn set_hit_area(window: &winit::window::Window, areas: &[Area]) {
     with_x(|x| {
         x.connection.extension_information(shape::X11_EXTENSION_NAME).ok()??;
-        let part = xproto::Rectangle {
+        let part = |area: &Area| xproto::Rectangle {
             x: area.left as i16,
             y: area.top as i16,
             width: (area.right - area.left).max(1) as u16,
             height: (area.bottom - area.top).max(1) as u16,
         };
-        x.connection.shape_rectangles(shape::SO::SET, shape::SK::INPUT, xproto::ClipOrdering::UNSORTED, id_of(window)?, 0, 0, &[part]).ok()?;
+        let parts: Vec<_> = areas.iter().map(part).collect();
+        x.connection.shape_rectangles(shape::SO::SET, shape::SK::INPUT, xproto::ClipOrdering::UNSORTED, id_of(window)?, 0, 0, &parts).ok()?;
         x.connection.flush().ok()
     });
 }

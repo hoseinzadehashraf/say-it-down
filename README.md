@@ -31,7 +31,7 @@ progress.
 | Dictate with the mouse | Hold the left mouse button on the round button. Each sentence is typed as you finish it. |
 | Dictate without holding | Turn **Push to talk** off in the settings. The shortcut or a click then starts, and the next one stops. |
 | Change the language | Switch your keyboard's language as you always do, such as with Win+Space. The button shows the new one. |
-| Speak one language and type another | Turn **Translate what I say** on [in the settings](#typing-in-another-language). |
+| Speak one language and type another | [Add a button for it](#typing-in-another-language) in the settings, and hold that one. |
 | Move the button | Drag it. It settles at the nearer side of the screen and remembers its place. With push to talk, move the mouse as soon as you press; after that you are talking. |
 | Open the settings | Right-click the button, or click the icon by the clock (in the menu bar on a Mac). |
 
@@ -40,24 +40,32 @@ What the button shows, on a light and a dark system:
 ![All states of the button](docs/states.png)
 
 From the top: at rest; under the mouse; waiting for the microphone; recording; the words it hears, live; the same in Persian; recording without
-holding, where a click stops it; the four with "FA→EN" are for [typing in another language](#typing-in-another-language); writing a meeting; downloading what a meeting needs; a meeting that is saved; downloading a language; a failed download; a problem with the microphone; a new version
-that is ready; a keyboard language that has no speech model. A red dot on the icon by the clock also means that it is recording.
+holding, where a click stops it; writing a meeting; downloading what a meeting needs; a meeting that is saved; downloading a language; a failed download; a problem with the microphone; a new version
+that is ready; a keyboard language that has no speech model; and the buttons for [typing in another language](#typing-in-another-language), stacked on the first one. A red dot on the icon by the clock also means that it is recording.
 
 ## Typing in another language
 
-Speak Persian, and have English typed. Turn **Translate what I say** on in the settings, and choose the language next to
-**Type in**. You go on speaking the language of your keyboard, and the button shows both, such as "FA→EN".
+Speak Persian, and have English typed. For each pair of languages that you add, there is one more round button on the
+screen, such as "FA→EN", stacked on the first one. The button that you hold decides what is typed:
+
+- **The lowest one** types what you say, in the language of your keyboard. The shortcut does the same.
+- **Each of the others** has its own two languages, whatever your keyboard is set to.
+
+To add one, choose **Add** next to **Type in another language** in the settings, then what you speak and what to type. There is room
+for six. A right click on one of these buttons brings you back there, to add more or remove them. The speech model of a
+language that you add is downloaded at once.
 
 Unlike the recognition, this does not happen on your computer. It uses a service that you choose, the same one as for
-[meetings](#translating-a-meeting). The first time, it asks for its address, key and model, and tries them. **Set up** changes them later. With a
+[meetings](#translating-a-meeting). The first time, it asks for its address, key and model, and tries them. **Change** changes them later. The buttons appear once it works. With a
 program on your own computer, such as Ollama, nothing leaves it.
 
 - Each sentence is translated when you finish it, and typed as soon as its translation is there. The button says "Translating…" until then,
   so leave the cursor where the text should go.
 - While you talk, the button shows your own words, as it heard them.
+- You can go from one button to another at once. Everything is typed in the order in which you said it.
 - If the service can't be reached or refuses, **your own words are typed instead**, and the button says why. Nothing that
   you said is lost.
-- If you speak the language that you type in, nothing is translated or sent.
+- What you say into the lowest button is never sent.
 - **What is sent**: the words of the sentence, with up to three from the minute before it, so that the service understands them. The
   sound is not sent, and Say It Down keeps nothing of it. It may cost money, on your account at the service.
 - A translation can be wrong. Read it before you send it to someone.
@@ -201,7 +209,7 @@ in your meetings that you keep it, and forget those who don't want that.
 ![The settings](docs/settings.png)
 
 - **Push to talk**: on, it records only while you hold the shortcut or the button. Off, you start and stop it. On at first.
-- **Translate what I say**: [types in another language](#typing-in-another-language) than you speak. Off at first.
+- **Type in another language**: [adds a round button](#typing-in-another-language) for each pair of languages. There are none at first.
 - **Start with Windows** (or your Mac, or your computer): opens Say It Down when you sign in. On at first.
 - **Keep Say It Down up to date**: [installs new versions](#updates). On at first.
 - **Meetings and recordings**: **Open** [writes meetings](#writing-a-meeting), and has the list of them. Windows only.
@@ -287,8 +295,8 @@ Turn "Start with…" off in the settings, choose **Quit** there, and delete the 
 
 - Speech is recognised on your computer. No sound is sent anywhere or ever saved to disk, and no text is sent anywhere
   either, unless you switch on the translation [of what you dictate](#typing-in-another-language) or [of meetings](#translating-a-meeting).
-  Each has its own switch, and both are off until you set them up.
-- With a translation on, the words that you dictate, or those of the meeting, go to the service that you chose, and to nobody
+  Neither happens until you set it up.
+- Then the words that you say into a button for two languages, or those of the meeting, go to the service that you chose, and to nobody
   else: the window says to which one. Its key is kept in `translation.key` in the [folder of the app](#remove-it). Windows encrypts it, so that only
   your account on this computer can read it. The translations of meetings are there too, in `translations`.
 - What you dictate is not saved either. A meeting is: its text, and only that, goes into a file in your Documents folder,

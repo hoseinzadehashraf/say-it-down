@@ -405,9 +405,17 @@ pub fn set_up_button(window: &slint::winit_030::winit::window::Window) {
     }
 }
 
-/// Only this part of the window, in its own pixels, is shown and takes the mouse. The rest is the user's.
-pub fn set_hit_area(window: &slint::winit_030::winit::window::Window, area: Area) {
-    unsafe { SetWindowRgn(handle_of(window), CreateRectRgn(area.left, area.top, area.right, area.bottom), 0) };
+/// Only these parts of the window, in its own pixels, are shown and take the mouse. The rest is the user's.
+pub fn set_hit_area(window: &slint::winit_030::winit::window::Window, areas: &[Area]) {
+    unsafe {
+        let all = CreateRectRgn(0, 0, 0, 0);
+        for area in areas {
+            let part = CreateRectRgn(area.left, area.top, area.right, area.bottom);
+            CombineRgn(all, all, part, RGN_OR);
+            DeleteObject(part);
+        }
+        SetWindowRgn(handle_of(window), all, 0); // which owns it from now on
+    }
 }
 
 pub fn keep_hit_area(_window: &slint::winit_030::winit::window::Window) {}
