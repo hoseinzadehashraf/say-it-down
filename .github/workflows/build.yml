@@ -145,4 +145,4 @@ jobs:
           last="$(git describe --tags --abbrev=0 --match 'v*')"
           git log --no-merges --format='- %s' "$last..HEAD" > changes.md
           sed -e '/^CHANGES$/{r changes.md' -e 'd}' packaging/release-notes.md > notes.md
-          gh release create "v$VERSION" files/* --target "$GITHUB_SHA" --prerelease --title "Say It Down $VERSION (beta)" --notes-file notes.md
+          gh release create "v$VERSION" files/* --target "$GITHUB_SHA" --title "Say It Down $VERSION (beta)" --notes-file notes.md
