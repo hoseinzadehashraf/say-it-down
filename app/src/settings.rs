@@ -30,10 +30,22 @@ pub struct Settings {
     pub translate_model: String,
     /// Whether the translation also goes into the text file of a meeting.
     pub translation_in_text: bool,
-    /// Whether dictation is typed in another language than it is spoken in. It uses the same service.
+    /// The buttons that type in another language than it is spoken in. They use the same service.
+    pub pairs: Vec<LanguagePair>,
+    /// The user removed the key: nothing is translated until a service is set up again.
+    pub without_service: bool,
+    /// Version 0.2.7 had one button, which translated if this was on. It becomes a pair.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub translate_dictation: bool,
-    /// Into this language, such as "de"; None for English.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dictate_to: Option<String>,
+}
+
+/// The codes of two languages, such as "fa" and "en".
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LanguagePair {
+    pub from: String,
+    pub to: String,
 }
 
 impl Default for Settings {
@@ -51,6 +63,8 @@ impl Default for Settings {
             translate_address: String::new(),
             translate_model: String::new(),
             translation_in_text: false,
+            pairs: vec![],
+            without_service: false,
             translate_dictation: false,
             dictate_to: None,
         }
@@ -114,6 +128,7 @@ mod tests {
             meeting_language: Some("fa".into()),
             remember_voices: false,
             translate_to: Some("de".into()),
+            pairs: vec![LanguagePair { from: "fa".into(), to: "en".into() }],
             ..Settings::default()
         };
         folder.save_settings(&changed);

@@ -4,7 +4,7 @@ import { Theme } from "theme.slint";
 // Shows the chosen language. A click opens all of them, with a field to search in.
 export component LanguageField inherits Rectangle {
     in property <[string]> languages;
-    in property <int> current;
+    in property <int> current;              // or -1 for none
     in property <bool> enabled: true;
     in property <string> name;
     pure callback find(string) -> [int];
@@ -21,7 +21,7 @@ export component LanguageField inherits Rectangle {
         if (!root.enabled) { return; }
         focus.focus();
         root.query = "";
-        root.marked = root.current;
+        root.marked = max(0, root.current);
         root.is-open = true;
         popup.show();
     }
@@ -41,7 +41,7 @@ export component LanguageField inherits Rectangle {
     opacity: root.enabled ? 1 : 0.5;
     accessible-role: combobox;
     accessible-label: root.name;
-    accessible-value: root.languages[root.current];
+    accessible-value: root.current < 0 ? "" : root.languages[root.current];
     accessible-enabled: root.enabled;
     accessible-expandable: true;
     accessible-expanded: root.is-open;
@@ -51,8 +51,8 @@ export component LanguageField inherits Rectangle {
     Text {
         x: 10px;
         width: root.width - 40px;
-        text: root.languages[root.current];
-        color: Theme.text;
+        text: root.current < 0 ? "Choose" : root.languages[root.current];
+        color: root.current < 0 ? Theme.text-quiet : Theme.text;
         overflow: elide;
     }
     Path {

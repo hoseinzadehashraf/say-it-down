@@ -10,7 +10,7 @@ use objc2::{MainThreadMarker, class, msg_send, sel};
 use objc2_app_kit::{NSScreen, NSWorkspace};
 use objc2_foundation::{NSArray, NSLocale, NSPoint, NSString, ns_string};
 use slint::winit_030::winit;
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::ffi::{c_ulong, c_void};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -228,21 +228,21 @@ pub fn set_up_button(window: &winit::window::Window) {
 }
 
 thread_local! {
-    static HIT_AREA: Cell<Option<Area>> = const { Cell::new(None) };
+    static HIT_AREA: RefCell<Vec<Area>> = const { RefCell::new(vec![]) };
 }
 
-/// Only this part of the window takes the mouse. The rest is the user's.
-pub fn set_hit_area(window: &winit::window::Window, area: Area) {
-    HIT_AREA.set(Some(area));
+/// Only these parts of the window take the mouse. The rest is the user's.
+pub fn set_hit_area(window: &winit::window::Window, areas: &[Area]) {
+    HIT_AREA.set(areas.to_vec());
     keep_hit_area(window);
 }
 
 /// Here a window takes the mouse everywhere or nowhere: call it often, to follow the mouse.
 pub fn keep_hit_area(window: &winit::window::Window) {
-    let (Some(area), Some((x, y)), Ok(at)) = (HIT_AREA.get(), cursor(), window.outer_position()) else { return };
+    let (Some((x, y)), Ok(at)) = (cursor(), window.outer_position()) else { return };
     let at = at.to_logical::<f64>(window.scale_factor());
     let (x, y) = (x - at.x as i32, y - at.y as i32);
-    let inside = (area.left..area.right).contains(&x) && (area.top..area.bottom).contains(&y);
+    let inside = HIT_AREA.with_borrow(|areas| areas.iter().any(|a| a.distance(x, y) == 0));
     if is_mouse_down() != Some(true) {
         let _ = window.set_cursor_hittest(inside);
     }

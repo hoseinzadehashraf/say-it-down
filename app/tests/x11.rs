@@ -4,6 +4,7 @@
 
 use say_it_down::platform::{Keyboard, Press, keyboard_language, watch_shortcut};
 use say_it_down::typist::Typist;
+use std::io::{Read, Write};
 use std::process::Command;
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
@@ -180,4 +181,68 @@ fn the_app_types_what_is_said_while_the_shortcut_is_held() {
     app.wait().unwrap();
     eprintln!("typed: {text}");
     assert!(text.to_lowercase().contains("meeting"), "{text}");
+}
+
+/// A service that answers every request with the same sentence. Returns its address.
+fn stand_in_service(answer: &'static str) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/v1", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for connection in listener.incoming() {
+            let mut connection = connection.unwrap();
+            let (mut request, mut buffer) = (vec![], [0; 4096]);
+            loop {
+                let text = String::from_utf8_lossy(&request).to_lowercase();
+                let length = text.split("content-length:").nth(1).and_then(|t| t.lines().next()?.trim().parse::<usize>().ok());
+                if text.find("\r\n\r\n").is_some_and(|end| request.len() >= end + 4 + length.unwrap_or(0)) {
+                    break;
+                }
+                let read = connection.read(&mut buffer).unwrap();
+                request.extend(&buffer[..read]);
+            }
+            let body = format!(r#"{{"choices":[{{"message":{{"content":"1: {answer}"}}}}]}}"#);
+            write!(connection, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    address
+}
+
+/// Like the test above. The mouse is on the button for English to German, while the keyboard is set to Persian.
+#[test]
+#[ignore = "needs a display of its own, a recording and the internet"]
+fn the_app_types_a_translation_while_the_button_of_a_pair_is_held() {
+    let (Some(speech), Some(data)) = (std::env::var_os("SAY_IT_DOWN_SPEECH"), std::env::var_os("XDG_DATA_HOME")) else {
+        return eprintln!("skipped: no recording");
+    };
+    setxkbmap(&["ir"]);
+    let folder = std::path::Path::new(&data).join("say-it-down/Test");
+    std::fs::create_dir_all(&folder).unwrap();
+    let address = stand_in_service("Größe, سلام.");
+    let settings = format!(r#"{{"pairs":[{{"from":"fa","to":"en"}},{{"from":"en","to":"de"}}],"translate_address":"{address}","translate_model":"m"}}"#);
+    std::fs::write(folder.join("settings.json"), settings).unwrap();
+    std::fs::write(folder.join("place.json"), r#"{"X":5000,"Y":300}"#).unwrap();
+
+    let field = Field::open(std::process::id());
+    let mut app = Command::new(env!("CARGO_BIN_EXE_say-it-down")).arg("--test-recording").arg(speech).arg(std::process::id().to_string()).spawn().unwrap();
+    let (connection, screen) = x11rb::connect(None).unwrap();
+    let screen = &connection.setup().roots[screen];
+    let wait = |milliseconds: u64| {
+        let start = Instant::now();
+        field.read(|| start.elapsed() > Duration::from_millis(milliseconds))
+    };
+    wait(std::env::var("SAY_IT_DOWN_WAIT").ok().and_then(|s| s.parse().ok()).unwrap_or(4) * 1000);
+    // The second one above the lowest, next to the right edge
+    let (x, y) = (screen.width_in_pixels as i16 - 40, 300 - 2 * 62);
+    connection.xtest_fake_input(MOTION_NOTIFY_EVENT, 0, 0, screen.root, x, y, 0).unwrap().check().unwrap();
+    wait(400);
+    connection.xtest_fake_input(BUTTON_PRESS_EVENT, 1, 0, screen.root, 0, 0, 0).unwrap().check().unwrap();
+    let while_held = wait(8000);
+    connection.xtest_fake_input(BUTTON_RELEASE_EVENT, 1, 0, screen.root, 0, 0, 0).unwrap().check().unwrap();
+    let text = while_held + &wait(4000);
+    app.kill().unwrap();
+    app.wait().unwrap();
+    setxkbmap(&["us"]);
+    eprintln!("typed: {text}");
+    assert!(text.starts_with("Größe, سلام. "), "{text}");
+    assert_eq!(text.replace("Größe, سلام. ", ""), "", "only translations");
 }

@@ -1,12 +1,12 @@
 //! The windows, and what connects them and the devices to the controller. All of it runs on the main thread.
 
 use crate::audio::{Microphone, Sound, Source, loudness};
-use crate::controller::{Blocked, Controller, Devices, Icon, Shortcut, View, What};
+use crate::controller::{Blocked, Controller, Devices, Icon, Pair, Shortcut, View, What};
 use crate::meeting::{End, Meeting, Plan, Progress};
 use crate::models::{HuggingFace, ModelStore, Problem, Updated, VOICE_DETECTOR, VOICE_PRINTS, voice_prints};
 use crate::people::People;
 use crate::platform::{self, Area, Press};
-use crate::settings::{Folder, Place, Settings};
+use crate::settings::{Folder, LanguagePair, Place, Settings};
 use crate::speech::{Dictation, Heard, load_model};
 use crate::transcripts::{Exported, Line, Saved, recover};
 use crate::translate::{Interpreter, Outcome, Service};
@@ -46,7 +46,6 @@ const TICK: Duration = Duration::from_millis(150);
 /// With push to talk, moving the mouse this soon after pressing drags the button; later, the user is talking.
 const DRAG_WITHIN: Duration = Duration::from_millis(250);
 /// In logical pixels.
-const ROUND: f32 = 56.0;
 const EDGE_GAP: f32 = 12.0;
 /// How long quitting waits for the last words of a meeting.
 const LAST_WORDS: Duration = Duration::from_secs(5);
@@ -134,8 +133,8 @@ impl Devices for Machine {
     fn prepare(&mut self, voice: Voice) {
         self.dictation.prepare(voice);
     }
-    fn start_speech(&mut self, voice: Voice) {
-        self.dictation.start(voice);
+    fn start_speech(&mut self, voice: Voice, to: Option<Voice>) {
+        self.dictation.start(voice, to);
     }
     fn switch_speech(&mut self, voice: Voice) {
         self.dictation.switch_to(voice);
@@ -238,6 +237,8 @@ impl Devices for Machine {
 struct Mouse {
     pressed: Cell<bool>,
     dragged: Cell<bool>,
+    /// Which button it is on, from the lowest up.
+    at: Cell<usize>,
     /// The press began on the round button.
     on_disc: Cell<bool>,
     /// The controller was told that the user holds the button.
@@ -268,7 +269,10 @@ struct App {
     restarts: Cell<bool>,
     begin: Instant,
     mouse: Mouse,
+    /// Of the lowest button.
     centre: Cell<(i32, i32)>,
+    /// How wide each button is now, with its pill, in logical pixels.
+    reach: RefCell<Vec<f32>>,
     settling: Timer,
     following: Timer,
     ticking: Timer,
@@ -381,6 +385,7 @@ pub fn run(test: Option<Test>) -> Result<Option<PathBuf>, slint::PlatformError> 
         begin: Instant::now(),
         mouse: Mouse::default(),
         centre: Cell::new((0, 0)),
+        reach: RefCell::default(),
         settling: Timer::default(),
         following: Timer::default(),
         ticking: Timer::default(),
@@ -395,7 +400,7 @@ pub fn run(test: Option<Test>) -> Result<Option<PathBuf>, slint::PlatformError> 
     }
     APP.set(Some(app.clone()));
     app.use_meeting_language();
-    app.use_dictation_language();
+    app.use_pairs();
     app.controller.borrow_mut().set_keeps_updated(app.settings.borrow().keep_updated);
     app.connect();
     if let Some(path) = recovered {
@@ -424,14 +429,22 @@ pub fn run(test: Option<Test>) -> Result<Option<PathBuf>, slint::PlatformError> 
 impl App {
     fn connect(&self) {
         let button = &self.button;
-        forward!(button, on_pressed, |app, on_disc| app.press(on_disc));
+        forward!(button, on_pressed, |app, at, on_disc| app.press(at as usize, on_disc));
         forward!(button, on_moved, |app| app.drag());
         forward!(button, on_released, |app| app.release());
         forward!(button, on_cancelled, |app| app.release());
-        forward!(button, on_activated, |app| app.control(|c| c.toggle()));
-        forward!(button, on_action_clicked, |app| app.control(|c| c.act()));
-        forward!(button, on_menu_requested, |app| app.open_settings());
-        forward!(button, on_hit_area_changed, |app| app.update_hit_area());
+        forward!(button, on_activated, |app, at| app.control(|c| c.click(at as usize)));
+        forward!(button, on_action_clicked, |app, at| app.control(|c| c.act(at as usize)));
+        forward!(button, on_menu_requested, |app, at| {
+            app.open_settings();
+            app.show_pairs_page(at > 0);
+        });
+        forward!(button, on_reach_changed, |app, at, reach| {
+            if let Some(known) = app.reach.borrow_mut().get_mut(at as usize) {
+                *known = reach;
+            }
+            app.update_hit_area();
+        });
         button.window().on_winit_window_event(|_, event| {
             if let Some(app) = APP.with_borrow(Clone::clone) {
                 match event {
@@ -474,7 +487,7 @@ impl App {
             return;
         }
         if let News::Meeting(Progress::Level(level)) = news {
-            if self.controller.borrow().view().listening {
+            if self.controller.borrow().is_live() {
                 self.button.set_level(level);
             }
             return;
@@ -529,7 +542,7 @@ impl App {
             News::Press(Press::Works(works)) => c.shortcut_works(works),
             News::Press(Press::Down) => {
                 self.shortcut_talks.set(self.settings.borrow().push_to_talk || c.is_in_meeting());
-                if self.shortcut_talks.get() { c.hold(true) } else { c.toggle() }
+                if self.shortcut_talks.get() { c.hold_keys() } else { c.toggle() }
             }
             News::Press(Press::Up) => {
                 if self.shortcut_talks.get() {
@@ -559,12 +572,21 @@ impl App {
         self.button.window().with_winit_window(platform::keep_hit_area);
         let animated = platform::is_animated();
         self.button.global::<Theme>().set_animated(animated);
-        self.control(|c| c.tick(self.begin.elapsed(), platform::keyboard_language()));
+        let language = platform::keyboard_language();
+        self.keep_earlier_choice(&language.clone().unwrap_or_else(platform::default_language));
+        self.control(|c| c.tick(self.begin.elapsed(), language));
     }
 
     fn render(&self) {
         let controller = self.controller.borrow();
-        show(&self.button, &controller.view());
+        let views = controller.views();
+        show(&self.button, &views);
+        if self.reach.borrow().len() != views.len() {
+            self.reach.borrow_mut().resize(views.len(), self.button.get_round());
+            if self.placed.get() {
+                self.settle(true);
+            }
+        }
         if let Some(tray) = &self.tray {
             let (recording, in_meeting) = (controller.is_recording(), controller.is_in_meeting());
             tray.set_recording(recording || in_meeting);
@@ -591,8 +613,9 @@ impl App {
         })
     }
 
-    fn press(&self, on_disc: bool) {
+    fn press(&self, at: usize, on_disc: bool) {
         let mouse = &self.mouse;
+        mouse.at.set(at);
         mouse.grabbed_at.set(self.cursor());
         mouse.grabbed_centre.set(self.centre.get());
         mouse.pressed.set(true);
@@ -607,7 +630,7 @@ impl App {
         });
         if on_disc && self.settings.borrow().push_to_talk && !self.controller.borrow().is_in_meeting() {
             mouse.holding.set(true);
-            self.control(|c| c.hold(false));
+            self.control(|c| c.hold_button(at));
         }
     }
 
@@ -650,7 +673,7 @@ impl App {
             self.button.set_dragged(false);
             self.settle(false);
         } else if mouse.on_disc.get() {
-            self.control(|c| c.toggle());
+            self.control(|c| c.click(mouse.at.get()));
         }
     }
 
@@ -661,12 +684,17 @@ impl App {
         if platform::DESKTOP_IN_POINTS { 1.0 } else { self.button.window().scale_factor() }
     }
 
+    /// How far the highest button is above the lowest, in logical pixels.
+    fn stack(&self) -> f32 {
+        self.reach.borrow().len().saturating_sub(1) as f32 * self.button.get_step()
+    }
+
     fn move_to(&self, x: i32, y: i32) {
         self.centre.set((x, y));
         let window = self.button.window();
-        let size = window.size().to_logical(window.scale_factor());
-        let half = |length: f32| (length * self.scale() / 2.0) as i32;
-        let (left, top) = (x - half(size.width), y - half(size.height));
+        let width = window.size().to_logical(window.scale_factor()).width;
+        let above = self.button.get_margin() + self.button.get_round() / 2.0 + self.stack();
+        let (left, top) = (x - (width * self.scale() / 2.0) as i32, y - (above * self.scale()) as i32);
         if platform::DESKTOP_IN_POINTS {
             window.set_position(slint::LogicalPosition::new(left as f32, top as f32));
         } else {
@@ -680,12 +708,13 @@ impl App {
         let saved = if at_start { self.folder.place().map(|p| (p.x, p.y)) } else { None };
         let (x, y) = saved.unwrap_or(if at_start { (i32::MAX / 2, i32::MAX / 2) } else { self.centre.get() });
         let Some(area) = window.with_winit_window(|w| platform::work_area(w, x, y)).flatten() else { return };
-        let gap = ((ROUND / 2.0 + EDGE_GAP) * self.scale()).round() as i32;
+        let gap = ((self.button.get_round() / 2.0 + EDGE_GAP) * self.scale()).round() as i32;
         // The first time, a little above the lower right corner
         let y = if at_start && saved.is_none() { area.bottom - 3 * gap } else { y };
         let on_left = x < (area.left + area.right) / 2;
         let to = if on_left { area.left + gap } else { area.right - gap };
-        let y = y.clamp(area.top + gap, (area.bottom - gap).max(area.top + gap));
+        let highest = area.top + gap + (self.stack() * self.scale()).round() as i32;
+        let y = y.min(area.bottom - gap).max(highest);
         self.button.set_on_left(on_left);
         if at_start || !platform::is_animated() {
             self.move_to(to, y);
@@ -714,12 +743,22 @@ impl App {
     }
 
     fn update_hit_area(&self) {
+        /// For the shadow.
+        const AROUND: f32 = 10.0;
+        const BELOW: f32 = 12.0;
+        let button = &self.button;
         let scale = self.scale();
         let pixels = |logical: f32| (logical * scale).round() as i32;
-        let (left, width) = (self.button.get_hit_left(), self.button.get_hit_width());
-        let (top, bottom) = (self.button.get_hit_top(), self.button.get_hit_bottom());
-        let area = Area { left: pixels(left), top: pixels(top), right: pixels(left + width), bottom: pixels(bottom) };
-        self.button.window().with_winit_window(|w| platform::set_hit_area(w, area));
+        let (round, on_left, highest) = (button.get_round(), button.get_on_left(), button.get_margin() + self.stack());
+        let middle = button.window().size().to_logical(button.window().scale_factor()).width / 2.0;
+        let area = |(i, reach): (usize, &f32)| {
+            let top = highest - i as f32 * button.get_step();
+            let (left, right) =
+                if on_left { (middle - round / 2.0, middle - round / 2.0 + reach) } else { (middle + round / 2.0 - reach, middle + round / 2.0) };
+            Area { left: pixels(left - AROUND), top: pixels(top - AROUND), right: pixels(right + AROUND), bottom: pixels(top + round + BELOW) }
+        };
+        let areas: Vec<_> = self.reach.borrow().iter().enumerate().map(area).collect();
+        button.window().with_winit_window(|w| platform::set_hit_area(w, &areas));
     }
 
     // Settings ---------------------------------------------------------------------------------------------------------
@@ -741,7 +780,7 @@ impl App {
                 app.change_settings(|s| s.push_to_talk = on);
                 app.control(|c| c.set_push_to_talk(on));
             });
-            self.prepare_dictation(&window);
+            self.prepare_pairs(&window);
             forward!(window, on_start_at_login_changed, |app, on| {
                 app.startup.set(on, &app.program);
                 app.change_settings(|s| s.start_at_login = Some(on));
@@ -770,7 +809,7 @@ impl App {
         window.set_remember_voices(self.settings.borrow().remember_voices);
         window.set_start_at_login(self.startup.is_on());
         window.set_keep_updated(self.settings.borrow().keep_updated);
-        self.render_dictation();
+        self.render_pairs();
         window.global::<Theme>().set_animated(platform::is_animated());
         if let Err(e) = window.show() {
             eprintln!("settings: {e}");
@@ -822,27 +861,46 @@ fn quit() {
     let _ = slint::quit_event_loop();
 }
 
-pub fn show(button: &FloatingButton, view: &View) {
-    button.set_symbol(match view.icon {
-        Icon::Mic => Symbol::Mic,
-        Icon::MicOff => Symbol::MicOff,
-        Icon::Stop => Symbol::Stop,
-        Icon::Download => Symbol::Download,
-        Icon::Alert => Symbol::Alert,
-        Icon::Check => Symbol::Check,
-    });
-    button.set_label(view.label.as_str().into());
-    button.set_heading(view.title.as_str().into());
-    button.set_detail(view.detail.as_str().into());
-    button.set_speech(view.speech.as_str().into());
-    button.set_right_to_left(view.right_to_left);
-    button.set_wants_open(view.open);
-    button.set_listening(view.listening);
-    button.set_problem(view.problem);
-    button.set_progress(view.progress.unwrap_or(-1.0));
-    button.set_action(view.action.into());
-    button.set_purpose(view.purpose.into());
-    if !view.listening {
+/// One view for each round button, from the lowest up.
+pub fn show(button: &FloatingButton, views: &[View]) {
+    let state = |view: &View| ButtonState {
+        symbol: match view.icon {
+            Icon::Mic => Symbol::Mic,
+            Icon::MicOff => Symbol::MicOff,
+            Icon::Stop => Symbol::Stop,
+            Icon::Download => Symbol::Download,
+            Icon::Alert => Symbol::Alert,
+            Icon::Check => Symbol::Check,
+        },
+        label: view.label.as_str().into(),
+        heading: view.title.as_str().into(),
+        detail: view.detail.as_str().into(),
+        speech: view.speech.as_str().into(),
+        right_to_left: view.right_to_left,
+        wants_open: view.open,
+        listening: view.listening,
+        problem: view.problem,
+        progress: view.progress.unwrap_or(-1.0),
+        action: view.action.into(),
+        purpose: view.purpose.into(),
+    };
+    let shown = button.get_buttons();
+    if let Some(shown) = shown.as_any().downcast_ref::<VecModel<ButtonState>>() {
+        // Those that stay go on as they are, such as open under the mouse
+        while shown.row_count() > views.len() {
+            shown.remove(shown.row_count() - 1);
+        }
+        for (i, new) in views.iter().map(state).enumerate() {
+            match shown.row_data(i) {
+                Some(old) if old == new => {}
+                Some(_) => shown.set_row_data(i, new),
+                None => shown.push(new),
+            }
+        }
+    } else {
+        button.set_buttons(ModelRc::new(VecModel::from_iter(views.iter().map(state))));
+    }
+    if !views.iter().any(|v| v.listening) {
         button.set_level(0.0);
     }
 }

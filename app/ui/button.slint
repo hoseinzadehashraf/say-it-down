@@ -27,25 +27,29 @@ component SymbolIcon inherits Rectangle {
     }
 }
 
-// The round button is always at the centre of the window, so the pill can open to either side without moving it.
-// The empty part of the window lets clicks through: see `hit-left` and `hit-width`.
-export component FloatingButton inherits Window {
-    in property <Symbol> symbol: Symbol.mic;
-    in property <string> label: "EN";
-    in property <string> heading;
-    in property <string> detail;
-    in property <string> speech;            // live words; shown in place of heading and detail
-    in property <bool> right-to-left;
-    in property <bool> wants-open;
-    in property <bool> listening;
-    in property <bool> problem;
-    in property <float> progress: -1;       // 0 to 1, or -1 when nothing is downloading
-    in property <string> action;
-    in property <string> purpose;           // what a click does, for screen readers
-    in property <float> level;              // loudness of the voice, 0 to 1
-    in property <bool> on-left;             // which side of the screen it is on: the pill opens away from it
+// What one round button shows
+export struct ButtonState {
+    symbol: Symbol,
+    label: string,
+    heading: string,
+    detail: string,
+    speech: string,                         // live words; shown in place of heading and detail
+    right-to-left: bool,
+    wants-open: bool,
+    listening: bool,
+    problem: bool,
+    progress: float,                        // 0 to 1, or -1 when nothing is downloading
+    action: string,
+    purpose: string,                        // what a click does, for screen readers
+}
+
+// A round button at the centre of its row, with a pill that opens to either side without moving it
+component RoundButton inherits Rectangle {
+    in property <ButtonState> state;
+    in property <float> level;
+    in property <bool> on-left;
     in property <bool> dragged;
-    in property <bool> placed;              // it is where it belongs, and may be seen
+    in property <bool> placed;
 
     callback pressed(bool /* on the round button */);
     callback moved();
@@ -53,36 +57,26 @@ export component FloatingButton inherits Window {
     callback cancelled();
     callback action-clicked();
     callback menu-requested();
-    callback hit-area-changed();
-    callback activated();                   // by a screen reader
+    callback reach-changed(length);
+    callback activated();
 
-    property <length> round: 56px;
+    in property <length> round;
     property <length> speech-width: 360px;
     property <length> speech-room: speech-width - round - 28px;
     property <bool> hovered;
-    property <float> shown-level: level;
+    property <float> shown-level: state.listening ? level : 0;
     animate shown-level { duration: 90ms; }
-    out property <bool> open: (wants-open || hovered) && !dragged && (heading != "" || speech != "");
-    property <length> message-width: ceil((max(heading-text.preferred-width, detail == "" ? 0px : detail-text.preferred-width) + 2px) / 16px) * 16px;
-    property <length> open-width: speech != "" || listening ? speech-width
-        : min(round + 28px + message-width + (action == "" ? 0px : action-button.width + 8px), 380px);
+    property <bool> open: (state.wants-open || hovered) && !dragged && (state.heading != "" || state.speech != "");
+    property <length> message-width: ceil((max(heading-text.preferred-width, state.detail == "" ? 0px : detail-text.preferred-width) + 2px) / 16px) * 16px;
+    property <length> open-width: state.speech != "" || state.listening ? speech-width
+        : min(round + 28px + message-width + (state.action == "" ? 0px : action-button.width + 8px), 380px);
     property <length> target-width: open ? open-width : round;
-    // The part that takes clicks, a little larger for the shadow
-    out property <length> hit-width: max(target-width, pill.width) + 20px;
-    out property <length> hit-top: pill.y - 10px;
-    out property <length> hit-bottom: pill.y + round + 12px;
-    changed hit-width => { root.hit-area-changed(); }
-    changed hit-left => { root.hit-area-changed(); }
-    out property <length> hit-left: on-left ? (root.width - round) / 2 - 10px : (root.width + round) / 2 + 10px - hit-width;
+    // How much of the row takes clicks
+    property <length> reach: max(target-width, pill.width);
+    changed reach => { root.reach-changed(root.reach); }
+    init => { root.reach-changed(root.reach); }
 
-    title: "Say It Down";
-    icon: @image-url("icon-256.png");
-    width: 820px;
-    height: 96px;
-    no-frame: true;
-    always-on-top: true;
-    background: transparent;
-    default-font-size: 14px;
+    height: round;
 
     hover-delay := Timer {
         interval: 180ms;
@@ -93,7 +87,6 @@ export component FloatingButton inherits Window {
 
     pill := Rectangle {
         x: root.on-left ? (root.width - root.round) / 2 : (root.width + root.round) / 2 - self.width;
-        y: (root.height - root.round) / 2;
         width: root.target-width;
         height: root.round;
         opacity: root.placed ? 1 : 0;
@@ -131,22 +124,22 @@ export component FloatingButton inherits Window {
             opacity: root.open ? 1 : 0;
             animate opacity { duration: root.open ? Theme.enter : Theme.exit; easing: cubic-bezier(0.33, 1, 0.68, 1); }
 
-            if root.speech == "": Rectangle {
+            if root.state.speech == "": Rectangle {
                 heading-shown := Text {
-                    y: root.detail == "" ? (parent.height - self.height) / 2 : parent.height / 2 - self.height + 1px;
+                    y: root.state.detail == "" ? (parent.height - self.height) / 2 : parent.height / 2 - self.height + 1px;
                     x: 0;
-                    width: parent.width - (root.action == "" ? 0px : action-button.width);
-                    text: root.heading;
+                    width: parent.width - (root.state.action == "" ? 0px : action-button.width);
+                    text: root.state.heading;
                     color: Theme.text;
                     font-size: 14px;
                     font-weight: 600;
                     overflow: elide;
                 }
-                if root.detail != "": Text {
+                if root.state.detail != "": Text {
                     y: parent.height / 2 + 1px;
                     x: 0;
                     width: heading-shown.width;
-                    text: root.detail;
+                    text: root.state.detail;
                     color: Theme.text-quiet;
                     font-size: 12px;
                     overflow: elide;
@@ -154,12 +147,12 @@ export component FloatingButton inherits Window {
             }
 
             // The newest words stay visible: the end of the line is its right side, or its left in Persian or Arabic
-            if root.speech != "": line := Rectangle {
+            if root.state.speech != "": line := Rectangle {
                 property <length> spare: root.speech-room - speech-text.preferred-width;
                 speech-text := Text {
-                    x: root.right-to-left ? max(line.spare, 0px) : min(line.spare, 0px);
+                    x: root.state.right-to-left ? max(line.spare, 0px) : min(line.spare, 0px);
                     width: self.preferred-width;
-                    text: root.speech;
+                    text: root.state.speech;
                     color: Theme.text;
                     font-size: 15px;
                     wrap: no-wrap;
@@ -170,15 +163,15 @@ export component FloatingButton inherits Window {
                     width: 32px;
                     height: 24px; // not over the edge of the pill
                     y: (parent.height - self.height) / 2;
-                    x: root.right-to-left ? parent.width - self.width : 0px;
-                    background: root.right-to-left ? @linear-gradient(90deg, Theme.surface.transparentize(1) 0%, Theme.surface 100%)
+                    x: root.state.right-to-left ? parent.width - self.width : 0px;
+                    background: root.state.right-to-left ? @linear-gradient(90deg, Theme.surface.transparentize(1) 0%, Theme.surface 100%)
                         : @linear-gradient(90deg, Theme.surface 0%, Theme.surface.transparentize(1) 100%);
                 }
             }
         }
 
         action-button := Rectangle {
-            visible: root.action != "" && root.open;
+            visible: root.state.action != "" && root.open;
             width: action-text.preferred-width + 24px;
             height: 32px;
             x: root.on-left ? pill.width - self.width - 12px : pill.width - root.round - self.width - 4px;
@@ -186,16 +179,16 @@ export component FloatingButton inherits Window {
             background: action-touch.has-hover ? Theme.disc-hover : Theme.disc;
             opacity: action-touch.pressed ? 0.7 : 1;
             accessible-role: button;
-            accessible-label: root.action;
+            accessible-label: root.state.action;
             accessible-action-default => { root.action-clicked(); }
             action-text := Text {
-                text: root.action;
+                text: root.state.action;
                 color: Theme.accent;
                 font-size: 13px;
                 font-weight: 600;
             }
             action-touch := TouchArea {
-                enabled: root.action != "" && root.open;
+                enabled: root.state.action != "" && root.open;
                 height: 44px;
                 clicked => { root.action-clicked(); }
             }
@@ -212,11 +205,11 @@ export component FloatingButton inherits Window {
                 height: self.width;
                 border-radius: self.width / 2;
                 background: Theme.accent;
-                opacity: root.listening ? 0.4 : 0;
+                opacity: root.state.listening ? 0.4 : 0;
                 animate opacity { duration: Theme.enter; }
             }
-            if root.progress >= 0: progress-ring := Rectangle {
-                property <float> shown: clamp(root.progress, 0, 0.9999);
+            if root.state.progress >= 0: progress-ring := Rectangle {
+                property <float> shown: clamp(root.state.progress, 0, 0.9999);
                 animate shown { duration: Theme.enter; easing: cubic-bezier(0.33, 1, 0.68, 1); }
                 Rectangle {
                     width: 52px;
@@ -249,26 +242,26 @@ export component FloatingButton inherits Window {
                 width: 44px * self.size;
                 height: self.width;
                 border-radius: self.width / 2;
-                background: root.listening ? (disc-touch.has-hover ? Theme.live-hover : Theme.live)
-                    : root.problem ? Theme.problem-disc
+                background: root.state.listening ? (disc-touch.has-hover ? Theme.live-hover : Theme.live)
+                    : root.state.problem ? Theme.problem-disc
                     : disc-touch.has-hover ? Theme.disc-hover : Theme.disc;
                 animate background { duration: 120ms; }
                 accessible-role: button;
-                accessible-label: root.purpose;
-                accessible-description: root.heading + ". " + root.detail;
+                accessible-label: root.state.purpose;
+                accessible-description: root.state.heading + ". " + root.state.detail;
                 accessible-action-default => { root.activated(); }
 
-                property <color> ink: root.listening ? Theme.on-live : root.problem ? Theme.problem : Theme.on-disc;
+                property <color> ink: root.state.listening ? Theme.on-live : root.state.problem ? Theme.problem : Theme.on-disc;
                 SymbolIcon {
                     y: (parent.height - 32px) / 2;
-                    symbol: root.symbol;
+                    symbol: root.state.symbol;
                     colour: parent.ink;
                 }
                 Text {
                     y: (parent.height - 32px) / 2 + 18px;
-                    text: root.label;
+                    text: root.state.label;
                     color: parent.ink;
-                    font-size: root.label.character-count > 3 ? 9px : 11px; // such as "FA→EN"
+                    font-size: root.state.label.character-count > 3 ? 9px : 11px; // such as "FA→EN"
                     font-weight: 700;
                 }
             }
@@ -285,6 +278,58 @@ export component FloatingButton inherits Window {
     }
 
     // Only to measure the words
-    heading-text := Text { visible: false; text: root.heading; font-size: 14px; font-weight: 600; }
-    detail-text := Text { visible: false; text: root.detail; font-size: 12px; }
+    heading-text := Text { visible: false; text: root.state.heading; font-size: 14px; font-weight: 600; }
+    detail-text := Text { visible: false; text: root.state.detail; font-size: 12px; }
+}
+
+// The button that follows the keyboard is always at the same place, and those of the pairs are stacked on it.
+// The empty part of the window lets clicks through.
+export component FloatingButton inherits Window {
+    in property <[ButtonState]> buttons;    // from the lowest up
+    in property <float> level;              // loudness of the voice, 0 to 1
+    in property <bool> on-left;             // which side of the screen it is on: the pill opens away from it
+    in property <bool> dragged;
+    in property <bool> placed;              // it is where it belongs, and may be seen
+
+    callback pressed(int, bool /* on the round button */);
+    callback moved();
+    callback released();
+    callback cancelled();
+    callback action-clicked(int);
+    callback menu-requested(int);
+    callback reach-changed(int, length);
+    callback activated(int);                // by a screen reader
+
+    out property <length> round: 56px;
+    out property <length> step: 62px;       // from one to the next
+    out property <length> margin: 20px;     // for the shadow
+
+    title: "Say It Down";
+    icon: @image-url("icon-256.png");
+    width: 820px;
+    height: root.round + 2 * root.margin + max(0, root.buttons.length - 1) * root.step;
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    default-font-size: 14px;
+
+    for state[i] in root.buttons: RoundButton {
+        x: 0;
+        y: root.height - root.margin - self.height - i * root.step;
+        width: root.width;
+        round: root.round;
+        state: state;
+        level: root.level;
+        on-left: root.on-left;
+        dragged: root.dragged;
+        placed: root.placed;
+        pressed(on-disc) => { root.pressed(i, on-disc); }
+        moved => { root.moved(); }
+        released => { root.released(); }
+        cancelled => { root.cancelled(); }
+        action-clicked => { root.action-clicked(i); }
+        menu-requested => { root.menu-requested(i); }
+        reach-changed(reach) => { root.reach-changed(i, reach); }
+        activated => { root.activated(i); }
+    }
 }
