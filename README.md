@@ -233,8 +233,8 @@ Some languages share a model, such as English, Russian and Ukrainian: after the 
 
 ## Install
 
-Download the file for your system from the [releases](../../releases). Say It Down is a beta, and its files are not signed:
-Windows and the Mac warn you the first time.
+Download the file for your system from the [latest release](../../releases/latest). Say It Down is a beta, and its files are
+not signed: Windows and the Mac warn you the first time. Earlier versions are in the [list of releases](../../releases).
 
 ### Windows
 
@@ -421,7 +421,8 @@ GitHub builds and tests every push to `main` that changes more than texts and pi
 Each of these pushes that passes on all three systems also becomes a release, with the commit messages as its list of
 changes. GitHub counts the last number of the version up by itself: 0.2.1, 0.2.2 and so on. For a bigger step, set the
 version in `app/Cargo.toml`, such as `0.3.0`. For a push without a build and release, write
-`[skip ci]` in the message of its last commit.
+`[skip ci]` in the message of its last commit. With a pull request, write it only in the message of the merge: in the
+commits of the pull request it also skips the checks that `main` requires, and then it can't be merged.
 
 Only these releases update themselves: the build sets `SAY_IT_DOWN_UPDATES`. The app takes the file for its system by the
 end of its name (`.exe`, `.dmg`, `.deb`, `.rpm`), so a release needs one of each. The new app must answer `--version` with
